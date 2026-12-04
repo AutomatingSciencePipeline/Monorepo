@@ -31,6 +31,8 @@ EXPERIMENT = {
     "secret_field": "should never reach the agent",
 }
 
+START_ROUTE_PREFIX = "/api/experiments/start/"
+
 _OBJECT_ID = re.compile(r"[0-9a-f]{24}")
 _BOUNDARY = re.compile(r'boundary="?([^";]+)"?')
 _PART_NAME = re.compile(rb'[; ]name="([^"]*)"')
@@ -97,6 +99,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "Other"})
         elif token != VALID_TOKEN:
             self._send(401, {"error": "unauthorized"})
+        elif self.path.startswith(START_ROUTE_PREFIX):
+            self._start(self.path.removeprefix(START_ROUTE_PREFIX))
         elif self.path in routes:
             routes[self.path](fields, files)
         else:
@@ -173,6 +177,18 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.submissions[exp_id] = (file_id, files["file"][1])
             self._send(200, {"success": True, "expId": exp_id})
 
+    def _start(self, eid):
+        if not _OBJECT_ID.fullmatch(eid):
+            self._send(400, {"response": "Invalid experiment ID"})
+        elif eid not in self.server.experiments:
+            # Also the answer for an experiment that belongs to someone else
+            self._send(404, {"response": "Experiment not found"})
+        else:
+            # Like the real route, this does not look at the current status
+            self.server.experiments[eid] = "RUNNING"
+            self.server.started.append(eid)
+            self._send(200, {"response": "Experiment start requested"})
+
     def _new_id(self) -> str:
         self.server.next_id += 1
         return f"{self.server.next_id:024x}"
@@ -200,6 +216,8 @@ def start():
     server.uploads = {}
     # Experiment id -> (file id, experiment YAML bytes)
     server.submissions = {}
+    # Experiment ids in the order they were started; an id appears twice if it was started twice
+    server.started = []
     server.next_id = 0xc0ffee000000
     # Set to False to make state-changing routes answer 503 "degraded"
     server.audit_healthy = True

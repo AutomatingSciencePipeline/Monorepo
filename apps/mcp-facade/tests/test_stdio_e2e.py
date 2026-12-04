@@ -55,7 +55,7 @@ class TestStdioEndToEnd(unittest.TestCase):
             ("get_experiment_status", {"exp_id": "not-an-id"}),
         ])
         self.assertEqual(names, ["cancel_experiment", "get_experiment_status", "list_experiments",
-                                 "submit_experiment", "upload_bundle_file"])
+                                 "start_experiment", "submit_experiment", "upload_bundle_file"])
         listed, status, missing, invalid = results
         self.assertEqual(listed, {"ok": True, "experiments": [{
             "id": fake_glados.KNOWN_EXP_ID, "name": "addNums sweep", "status": "COMPLETED",
@@ -147,12 +147,25 @@ class TestStdioEndToEnd(unittest.TestCase):
         self.assertEqual(traversal, {"ok": False, "error": "INVALID_ARGUMENT"})
         self.assertEqual(missing, {"ok": False, "error": "BUNDLE_NOT_FOUND"})
 
-        _, (submitted, status) = self._run([
+        _, (submitted, listed) = self._run([
             ("submit_experiment", {"bundle": "demo", "file_id": uploaded["file_id"]}),
             ("list_experiments", {"title": "*"}),
         ])
         self.assertEqual(submitted, {"ok": True, "exp_id": submitted["exp_id"]})
-        self.assertTrue(status["ok"])
+        self.assertTrue(listed["ok"])
+
+        exp_id = {"exp_id": submitted["exp_id"]}
+        _, (created, started, running, cancelled) = self._run([
+            ("get_experiment_status", exp_id),
+            ("start_experiment", exp_id),
+            ("get_experiment_status", exp_id),
+            ("cancel_experiment", exp_id),
+        ])
+        self.assertEqual(created["status"], "CREATED")
+        self.assertEqual(started, {"ok": True})
+        self.assertEqual(running["status"], "RUNNING")
+        self.assertEqual(cancelled, {"ok": True, "outcome": "cancel_requested", "status": "CANCELLED"})
+        self.assertEqual(self.server.started, [submitted["exp_id"]])
         self.assertEqual(self.server.submissions, {submitted["exp_id"]: (uploaded["file_id"], experiment_yaml)})
         self.assertEqual(self.server.uploads[hashlib.sha256(executable).hexdigest()][2], executable)
 
@@ -165,6 +178,10 @@ class TestStdioEndToEnd(unittest.TestCase):
             ("upload_bundle_file", "started", None), ("upload_bundle_file", "error", "BUNDLE_NOT_FOUND"),
             ("submit_experiment", "started", None), ("submit_experiment", "ok", None),
             ("list_experiments", "ok", None),
+            ("get_experiment_status", "ok", None),
+            ("start_experiment", "started", None), ("start_experiment", "ok", None),
+            ("get_experiment_status", "ok", None),
+            ("cancel_experiment", "started", None), ("cancel_experiment", "ok", None),
         ])
         for leaked in (fake_glados.VALID_TOKEN, "demo", "addNums", uploaded["file_id"], submitted["exp_id"],
                        str(self.token_file.parent)):

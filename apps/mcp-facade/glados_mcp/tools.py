@@ -4,7 +4,7 @@ import re
 from . import outbox
 from .errors import (AUTH_FAILED, BUNDLE_INVALID, DEGRADED, INVALID_ARGUMENT, NOT_ALLOWED, NOT_CANCELLABLE, NOT_FOUND,
                      TOO_LARGE, UPSTREAM_ERROR, FacadeError, error_result)
-from .rest import CANCEL_ROUTE, QUERY_ROUTE, STATUS_ROUTE, SUBMIT_ROUTE, UPLOAD_ROUTE, UploadFile
+from .rest import CANCEL_ROUTE, QUERY_ROUTE, STATUS_ROUTE, SUBMIT_ROUTE, UPLOAD_ROUTE, UploadFile, start_route
 
 EXP_ID_PATTERN = re.compile(r"[0-9a-f]{24}")
 MAX_TITLE_LENGTH = 200
@@ -24,6 +24,7 @@ CANCEL_MAX_RETRIES = 1
 # An executable can be tens of megabytes on a slow link
 UPLOAD_TIMEOUT_SECONDS = 120
 SUBMIT_TIMEOUT_SECONDS = 30
+START_TIMEOUT_SECONDS = 30
 
 _UPSTREAM_ERRORS = {"not_found": NOT_FOUND, "auth_error": AUTH_FAILED}
 # backend_error and status_update_failed are left out on purpose: they stay UPSTREAM_ERROR
@@ -151,3 +152,21 @@ def submit_experiment(client, outbox_dir, bundle, file_id) -> dict:
     if not isinstance(exp_id, str) or not EXP_ID_PATTERN.fullmatch(exp_id):
         return error_result(UPSTREAM_ERROR)
     return {"ok": True, "exp_id": exp_id}
+
+
+def start_experiment(client, exp_id) -> dict:
+    """Ask GLADOS to run an experiment that submit_experiment created."""
+    if not isinstance(exp_id, str) or not EXP_ID_PATTERN.fullmatch(exp_id):
+        return error_result(INVALID_ARGUMENT)
+    try:
+        # Never retried: GLADOS does not check whether the experiment was already started, so a
+        # retry after a lost response could run it twice
+        status, body = client.request(start_route(exp_id), mutating=True, max_retries=0,
+                                      timeout=START_TIMEOUT_SECONDS)
+    except FacadeError as err:
+        return error_result(err.code)
+    if status != 200 or body is None:
+        # 404 means the experiment is unknown or belongs to another user
+        return _write_failure(status, body, {400: INVALID_ARGUMENT, 404: NOT_FOUND})
+    # The body is a fixed sentence for people; nothing in it is passed on
+    return {"ok": True}
