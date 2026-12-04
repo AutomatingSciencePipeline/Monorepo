@@ -1,9 +1,10 @@
-"""A tiny stand-in for the GLADOS /api/cli routes, for local end-to-end tests.
+"""A tiny stand-in for the GLADOS routes the facade calls, for local end-to-end tests.
 
 Handlers are written from the contract table in docs/docs/infrastructure/agentic_roadmap.md
 (Appendix B), not from the server code. Every request is recorded in `server.requests` so a
 test can assert how many calls a tool made (I-1) and what it sent (I-2).
 """
+import hashlib
 import json
 import re
 import threading
@@ -16,7 +17,6 @@ KNOWN_EXP_ID = "0123456789abcdef01234567"
 RUNNING_EXP_ID = "aaaaaaaaaaaaaaaaaaaaaaaa"
 SHARED_EXP_ID = "bbbbbbbbbbbbbbbbbbbbbbbb"
 UPLOAD_ROUTE = "/api/cli/uploadFile"
-UPLOADED_FILE_ID = "fedcba9876543210fedcba98"
 # These routes read a JSON body, so the real server cannot serve them a multipart form
 _JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp", "/api/cli/cancelExp"})
 
@@ -60,6 +60,14 @@ def parse_multipart(content_type: str, raw: bytes):
     return fields, files
 
 
+def _looks_like_yaml_mapping(content: bytes) -> bool:
+    # The real server parses the YAML; this is only enough to tell a mapping from junk
+    try:
+        return ":" in content.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # pylint: disable=invalid-name
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -73,6 +81,13 @@ class _Handler(BaseHTTPRequestHandler):
             token = fields.get("token")
         self.server.requests.append(RecordedRequest(self.path, fields, files))
 
+        routes = {
+            "/api/cli/status": self._status,
+            "/api/cli/queryExp": self._query,
+            "/api/cli/cancelExp": self._cancel,
+            "/api/cli/uploadFile": self._upload,
+            "/api/cli/submitExp": self._submit,
+        }
         if self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "https://example.com/")
@@ -82,31 +97,29 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "Other"})
         elif token != VALID_TOKEN:
             self._send(401, {"error": "unauthorized"})
-        elif self.path == UPLOAD_ROUTE:
-            if "file" in files:
-                self._send(200, {"message": "Upload successful", "fileId": UPLOADED_FILE_ID,
-                                 "fileName": files["file"][0], "reuse": False})
-            else:
-                self._send(400, {"message": "File or userToken missing"})
-        elif self.path == "/api/cli/status":
-            if fields.get("eid") == KNOWN_EXP_ID:
-                self._send(200, {"success": True, "status": "COMPLETED", "current_permutation": 100,
-                                 "total_permutations": 100, "secret_field": "leak"})
-            elif fields.get("eid") == RUNNING_EXP_ID:
-                status = "CANCELLED" if RUNNING_EXP_ID in self.server.cancelled else "RUNNING"
-                self._send(200, {"success": True, "status": status, "current_permutation": 3,
-                                 "total_permutations": 100})
-            else:
-                self._send(200, {"success": False, "error": "not_found"})
-        elif self.path == "/api/cli/queryExp":
-            matches = [EXPERIMENT] if fields.get("exp_title") in ("*", EXPERIMENT["name"]) else []
-            self._send(200, {"success": True, "matches": matches})
-        elif self.path == "/api/cli/cancelExp":
-            self._cancel(fields.get("eid"))
+        elif self.path in routes:
+            routes[self.path](fields, files)
         else:
             self._send(404, {"error": "no route"})
 
-    def _cancel(self, eid):
+    def _status(self, fields, _files):
+        eid = fields.get("eid")
+        if eid == KNOWN_EXP_ID:
+            self._send(200, {"success": True, "status": "COMPLETED", "current_permutation": 100,
+                             "total_permutations": 100, "secret_field": "leak"})
+        elif eid in self.server.experiments:
+            self._send(200, {"success": True, "status": self.server.experiments[eid],
+                             "current_permutation": 3, "total_permutations": 100})
+        else:
+            self._send(200, {"success": False, "error": "not_found"})
+
+    def _query(self, fields, _files):
+        matches = [EXPERIMENT] if fields.get("exp_title") in ("*", EXPERIMENT["name"]) else []
+        self._send(200, {"success": True, "matches": matches})
+
+    def _cancel(self, fields, _files):
+        eid = fields.get("eid")
+        experiments = self.server.experiments
         if not isinstance(eid, str) or not _OBJECT_ID.fullmatch(eid):
             self._send(400, {"error": "Other"})
         elif not self.server.audit_healthy:
@@ -114,18 +127,55 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(503, {"success": False, "error": "degraded"})
         elif eid == SHARED_EXP_ID:
             self._send(403, {"success": False, "error": "forbidden"})
-        elif eid == KNOWN_EXP_ID:
-            self._send(409, {"success": False, "error": "not_cancellable", "status": "COMPLETED"})
-        elif eid != RUNNING_EXP_ID:
+        elif eid not in experiments:
             # Also the answer for an experiment that belongs to someone else
             self._send(404, {"success": False, "error": "not_found"})
-        elif eid in self.server.cancelled:
+        elif experiments[eid] == "CANCELLED":
             self._send(200, {"success": True, "eid": eid, "outcome": "already_cancelled", "status": "CANCELLED",
                              "job_termination_confirmed": False})
+        elif experiments[eid] != "RUNNING":
+            self._send(409, {"success": False, "error": "not_cancellable", "status": experiments[eid]})
         else:
+            experiments[eid] = "CANCELLED"
             self.server.cancelled.add(eid)
             self._send(202, {"success": True, "eid": eid, "outcome": "cancel_requested", "status": "CANCELLED",
                              "job_termination_confirmed": False})
+
+    def _upload(self, _fields, files):
+        if "file" not in files:
+            self._send(400, {"message": "File or userToken missing"})
+        elif not self.server.audit_healthy:
+            self._send(503, {"success": False, "error": "degraded"})
+        else:
+            filename, content = files["file"]
+            digest = hashlib.sha256(content).hexdigest()
+            # The same user uploading the same bytes again gets the stored file back
+            reuse = digest in self.server.uploads
+            if not reuse:
+                self.server.uploads[digest] = (self._new_id(), filename, content)
+            file_id, stored_name, _ = self.server.uploads[digest]
+            self._send(200, {"message": "Reusing file in database!" if reuse else "Upload successful",
+                             "fileId": file_id, "fileName": stored_name, "reuse": reuse})
+
+    def _submit(self, fields, files):
+        file_id = fields.get("execFileID")
+        if not isinstance(file_id, str) or not _OBJECT_ID.fullmatch(file_id) or "file" not in files:
+            self._send(400, {"error": "Other"})
+        elif not _looks_like_yaml_mapping(files["file"][1]):
+            self._send(400, {"error": "Invalid YAML"})
+        elif not self.server.audit_healthy:
+            self._send(503, {"success": False, "error": "degraded"})
+        elif file_id not in [stored[0] for stored in self.server.uploads.values()]:
+            self._send(404, {"response": "File not found"})
+        else:
+            exp_id = self._new_id()
+            self.server.experiments[exp_id] = "CREATED"
+            self.server.submissions[exp_id] = (file_id, files["file"][1])
+            self._send(200, {"success": True, "expId": exp_id})
+
+    def _new_id(self) -> str:
+        self.server.next_id += 1
+        return f"{self.server.next_id:024x}"
 
     def _send(self, status, payload):
         data = json.dumps(payload).encode()
@@ -143,7 +193,14 @@ def start():
     """Start the server on a free localhost port. Returns (server, base_url)."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     server.requests = []
+    # Experiment id -> status, for every experiment the user owns
+    server.experiments = {KNOWN_EXP_ID: "COMPLETED", RUNNING_EXP_ID: "RUNNING"}
     server.cancelled = set()
+    # SHA-256 of the content -> (file id, file name, content)
+    server.uploads = {}
+    # Experiment id -> (file id, experiment YAML bytes)
+    server.submissions = {}
+    server.next_id = 0xc0ffee000000
     # Set to False to make state-changing routes answer 503 "degraded"
     server.audit_healthy = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -1,9 +1,10 @@
 """Tool logic: validate arguments, call one route, return only allowlisted fields (I-2, I-3, S-1)."""
 import re
 
-from .errors import (AUTH_FAILED, DEGRADED, INVALID_ARGUMENT, NOT_ALLOWED, NOT_CANCELLABLE, NOT_FOUND, UPSTREAM_ERROR,
-                     FacadeError, error_result)
-from .rest import CANCEL_ROUTE, QUERY_ROUTE, STATUS_ROUTE
+from . import outbox
+from .errors import (AUTH_FAILED, BUNDLE_INVALID, DEGRADED, INVALID_ARGUMENT, NOT_ALLOWED, NOT_CANCELLABLE, NOT_FOUND,
+                     TOO_LARGE, UPSTREAM_ERROR, FacadeError, error_result)
+from .rest import CANCEL_ROUTE, QUERY_ROUTE, STATUS_ROUTE, SUBMIT_ROUTE, UPLOAD_ROUTE, UploadFile
 
 EXP_ID_PATTERN = re.compile(r"[0-9a-f]{24}")
 MAX_TITLE_LENGTH = 200
@@ -20,6 +21,9 @@ CANCEL_TIMEOUT_SECONDS = 30
 # Write requests are not retried by default. A cancel is safe to repeat once after a transport
 # failure: if the first request did reach the server, the second one answers "already_cancelled"
 CANCEL_MAX_RETRIES = 1
+# An executable can be tens of megabytes on a slow link
+UPLOAD_TIMEOUT_SECONDS = 120
+SUBMIT_TIMEOUT_SECONDS = 30
 
 _UPSTREAM_ERRORS = {"not_found": NOT_FOUND, "auth_error": AUTH_FAILED}
 # backend_error and status_update_failed are left out on purpose: they stay UPSTREAM_ERROR
@@ -92,3 +96,58 @@ def cancel_experiment(client, exp_id) -> dict:
     result = {"ok": True, "outcome": outcome}
     result.update(_pick(body, CANCEL_FIELDS))
     return result
+
+
+def _write_failure(status: int, body, by_status: dict) -> dict:
+    """Map a failed upload or submit. These routes do not have a uniform error body, so the status decides."""
+    # A plain 503 from a proxy is not the audit log being down; only the fixed code means that
+    if status == 503 and isinstance(body, dict) and body.get("error") == "degraded":
+        return error_result(DEGRADED)
+    return error_result(by_status.get(status, UPSTREAM_ERROR))
+
+
+def upload_bundle_file(client, outbox_dir, bundle) -> dict:
+    """Upload the executable of an outbox bundle. Returns the file id that submit_experiment needs."""
+    try:
+        resolved = outbox.resolve_bundle(outbox_dir, bundle)
+        content = outbox.read_bounded(resolved.executable, outbox.MAX_EXECUTABLE_BYTES)
+        # One retry is safe: GLADOS answers a repeated upload of the same bytes with the stored file
+        status, body = client.request(UPLOAD_ROUTE, files={"file": UploadFile(resolved.executable.name, content)},
+                                      mutating=True, max_retries=1, timeout=UPLOAD_TIMEOUT_SECONDS)
+    except FacadeError as err:
+        return error_result(err.code)
+    if status != 200 or body is None:
+        return _write_failure(status, body, {400: INVALID_ARGUMENT, 413: TOO_LARGE})
+    file_id = body.get("fileId")
+    if not isinstance(file_id, str) or not EXP_ID_PATTERN.fullmatch(file_id):
+        return error_result(UPSTREAM_ERROR)
+    result = {"ok": True, "file_id": file_id}
+    # `reused` is true when GLADOS already had these exact bytes from this user
+    if isinstance(body.get("reuse"), bool):
+        result["reused"] = body["reuse"]
+    return result
+
+
+def submit_experiment(client, outbox_dir, bundle, file_id) -> dict:
+    """Create an experiment from the bundle's experiment.yaml and a file id from upload_bundle_file."""
+    if not isinstance(file_id, str) or not EXP_ID_PATTERN.fullmatch(file_id):
+        return error_result(INVALID_ARGUMENT)
+    try:
+        resolved = outbox.resolve_bundle(outbox_dir, bundle)
+        content = outbox.read_bounded(resolved.experiment_file, outbox.MAX_EXPERIMENT_FILE_BYTES)
+        # Never retried: a request that reached GLADOS before the connection failed has already
+        # created an experiment, and sending it again would create a second one
+        status, body = client.request(SUBMIT_ROUTE, {"execFileID": file_id},
+                                      files={"file": UploadFile(outbox.EXPERIMENT_FILE_NAME, content)},
+                                      mutating=True, max_retries=0, timeout=SUBMIT_TIMEOUT_SECONDS)
+    except FacadeError as err:
+        return error_result(err.code)
+    if status == 400 and isinstance(body, dict) and body.get("error") == "Invalid YAML":
+        return error_result(BUNDLE_INVALID)
+    if status != 200 or body is None or body.get("success") is not True:
+        # 404 means the file id is unknown or belongs to another user
+        return _write_failure(status, body, {400: INVALID_ARGUMENT, 404: NOT_FOUND, 413: TOO_LARGE})
+    exp_id = body.get("expId")
+    if not isinstance(exp_id, str) or not EXP_ID_PATTERN.fullmatch(exp_id):
+        return error_result(UPSTREAM_ERROR)
+    return {"ok": True, "exp_id": exp_id}

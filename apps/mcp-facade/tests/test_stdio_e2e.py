@@ -1,5 +1,6 @@
 """End to end: a real MCP client launches the facade over stdio, which calls a fake GLADOS server."""
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -53,7 +54,8 @@ class TestStdioEndToEnd(unittest.TestCase):
             ("get_experiment_status", {"exp_id": "f" * 24}),
             ("get_experiment_status", {"exp_id": "not-an-id"}),
         ])
-        self.assertEqual(names, ["cancel_experiment", "get_experiment_status", "list_experiments"])
+        self.assertEqual(names, ["cancel_experiment", "get_experiment_status", "list_experiments",
+                                 "submit_experiment", "upload_bundle_file"])
         listed, status, missing, invalid = results
         self.assertEqual(listed, {"ok": True, "experiments": [{
             "id": fake_glados.KNOWN_EXP_ID, "name": "addNums sweep", "status": "COMPLETED",
@@ -82,6 +84,7 @@ class TestStdioEndToEnd(unittest.TestCase):
             ("get_experiment_status", {"exp_id": 123456}),
             ("get_experiment_status", {}),
             ("list_experiments", {"title": ["*"]}),
+            ("submit_experiment", {"bundle": "demo"}),
             ("cancel_experiment", {"exp_id": 123456}),
             # This one has the right type, so the tool itself refuses it; it must still be one line
             ("get_experiment_status", {"exp_id": "not-an-id"}),
@@ -126,6 +129,46 @@ class TestStdioEndToEnd(unittest.TestCase):
         ])
         self.assertNotIn(fake_glados.VALID_TOKEN, audit_text)
         self.assertNotIn(fake_glados.RUNNING_EXP_ID, audit_text)
+
+    def test_submit_round_trip(self):
+        save_token(fake_glados.VALID_TOKEN, self.token_file)
+        executable, experiment_yaml = bytes(range(256)), b"name: addNums sweep\n"
+        bundle_dir = self.token_file.parent / "outbox" / "demo"
+        bundle_dir.mkdir(parents=True)
+        (bundle_dir / "addNums.py").write_bytes(executable)
+        (bundle_dir / "experiment.yaml").write_bytes(experiment_yaml)
+
+        _, (uploaded, traversal, missing) = self._run([
+            ("upload_bundle_file", {"bundle": "demo"}),
+            ("upload_bundle_file", {"bundle": "../../etc"}),
+            ("upload_bundle_file", {"bundle": "nothing-here"}),
+        ])
+        self.assertEqual(uploaded, {"ok": True, "file_id": uploaded["file_id"], "reused": False})
+        self.assertEqual(traversal, {"ok": False, "error": "INVALID_ARGUMENT"})
+        self.assertEqual(missing, {"ok": False, "error": "BUNDLE_NOT_FOUND"})
+
+        _, (submitted, status) = self._run([
+            ("submit_experiment", {"bundle": "demo", "file_id": uploaded["file_id"]}),
+            ("list_experiments", {"title": "*"}),
+        ])
+        self.assertEqual(submitted, {"ok": True, "exp_id": submitted["exp_id"]})
+        self.assertTrue(status["ok"])
+        self.assertEqual(self.server.submissions, {submitted["exp_id"]: (uploaded["file_id"], experiment_yaml)})
+        self.assertEqual(self.server.uploads[hashlib.sha256(executable).hexdigest()][2], executable)
+
+        # S-5: the audit log has a line per call and none of the file names, ids or contents
+        audit_text = (self.token_file.parent / "audit.log").read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in audit_text.splitlines()]
+        self.assertEqual([(line["tool"], line["result"], line["error_code"]) for line in lines], [
+            ("upload_bundle_file", "started", None), ("upload_bundle_file", "ok", None),
+            ("upload_bundle_file", "started", None), ("upload_bundle_file", "error", "INVALID_ARGUMENT"),
+            ("upload_bundle_file", "started", None), ("upload_bundle_file", "error", "BUNDLE_NOT_FOUND"),
+            ("submit_experiment", "started", None), ("submit_experiment", "ok", None),
+            ("list_experiments", "ok", None),
+        ])
+        for leaked in (fake_glados.VALID_TOKEN, "demo", "addNums", uploaded["file_id"], submitted["exp_id"],
+                       str(self.token_file.parent)):
+            self.assertNotIn(leaked, audit_text)
 
     def test_wrong_token_and_no_token(self):
         save_token("wrong-token", self.token_file)

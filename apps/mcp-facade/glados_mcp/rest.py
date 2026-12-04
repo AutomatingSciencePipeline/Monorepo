@@ -12,7 +12,9 @@ from .errors import AUTH_FAILED, INVALID_ARGUMENT, NOT_LOGGED_IN, UNAVAILABLE, U
 STATUS_ROUTE = "/api/cli/status"
 QUERY_ROUTE = "/api/cli/queryExp"
 CANCEL_ROUTE = "/api/cli/cancelExp"
-ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE, CANCEL_ROUTE})
+UPLOAD_ROUTE = "/api/cli/uploadFile"
+SUBMIT_ROUTE = "/api/cli/submitExp"
+ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE, CANCEL_ROUTE, UPLOAD_ROUTE, SUBMIT_ROUTE})
 
 # JSON routes name the credential `token`; the multipart routes (uploadFile, submitExp) name it `userToken`
 JSON_TOKEN_FIELD = "token"

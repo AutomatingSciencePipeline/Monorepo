@@ -30,18 +30,32 @@ class AuditCase(unittest.TestCase):
         return [(line["tool"], line["result"], line["error_code"]) for line in self.audit_lines()]
 
 
-class TestServer(AuditCase):
-    def test_tool_registry_is_exactly_the_allowlist(self):
-        tools = asyncio.run(build_server(make_client(FakeTransport()), self.audit).list_tools())
-        self.assertEqual(sorted(tool.name for tool in tools), sorted(TOOL_NAMES))
+# S-4: every argument a tool may take. Each is matched against a fixed pattern before use; none is a
+# filesystem path, a URL or a route. A new argument name has to be added here on purpose.
+ALLOWED_ARGUMENTS = {"exp_id", "title", "bundle", "file_id"}
 
-    def test_tools_take_only_simple_string_arguments(self):
-        # S-4: no free-form paths, URLs or endpoint specifiers beyond the declared string argument
-        tools = asyncio.run(build_server(make_client(FakeTransport()), self.audit).list_tools())
-        for tool in tools:
+
+class TestServer(AuditCase):
+    def list_tools(self):
+        server = build_server(make_client(FakeTransport()), self.audit, self.audit_path.parent / "outbox")
+        return asyncio.run(server.list_tools())
+
+    def test_tool_registry_is_exactly_the_allowlist(self):
+        self.assertEqual(sorted(tool.name for tool in self.list_tools()), sorted(TOOL_NAMES))
+        self.assertEqual(len(set(TOOL_NAMES)), len(TOOL_NAMES))
+
+    def test_tools_take_only_known_string_arguments(self):
+        for tool in self.list_tools():
             properties = tool.input_schema["properties"]
-            self.assertEqual(len(properties), 1, tool.name)
-            self.assertEqual(next(iter(properties.values()))["type"], "string", tool.name)
+            self.assertTrue(properties, tool.name)
+            self.assertLessEqual(set(properties), ALLOWED_ARGUMENTS, tool.name)
+            for name, schema in properties.items():
+                self.assertEqual(schema["type"], "string", f"{tool.name}.{name}")
+            self.assertEqual(sorted(tool.input_schema.get("required", [])), sorted(properties), tool.name)
+
+    def test_only_read_tools_are_marked_read_only(self):
+        read_only = {tool.name for tool in self.list_tools() if tool.annotations.read_only_hint}
+        self.assertEqual(read_only, {"get_experiment_status", "list_experiments"})
 
 
 class TestSchemaRefusals(AuditCase):
@@ -50,7 +64,7 @@ class TestSchemaRefusals(AuditCase):
     def setUp(self):
         super().setUp()
         self.transport = FakeTransport()
-        self.server = build_server(make_client(self.transport), self.audit)
+        self.server = build_server(make_client(self.transport), self.audit, self.audit_path.parent / "outbox")
 
     def call(self, name, arguments):
         return asyncio.run(self.server.call_tool(name, arguments))
