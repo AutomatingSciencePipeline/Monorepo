@@ -25,9 +25,22 @@ def get_base_url(env=None) -> str:
     raise ConfigError("GLADOS_BASE_URL must use https (plain http is only allowed for localhost)")
 
 
+def get_home_dir(env=None) -> Path:
+    """Return the directory that holds everything the facade stores locally (default ~/.glados)."""
+    env = os.environ if env is None else env
+    override = env.get("GLADOS_MCP_HOME", "").strip()
+    if not override:
+        return Path.home() / ".glados"
+    home = Path(override).expanduser()
+    # A relative path would depend on the directory the MCP host happens to start the facade in
+    if not home.is_absolute():
+        raise ConfigError("GLADOS_MCP_HOME must be an absolute path")
+    return home
+
+
 def get_token_path(env=None) -> Path:
     env = os.environ if env is None else env
     override = env.get("GLADOS_MCP_TOKEN_FILE")
     if override:
         return Path(override)
-    return Path.home() / ".glados" / "mcp_token"
+    return get_home_dir(env) / "mcp_token"

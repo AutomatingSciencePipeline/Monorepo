@@ -6,8 +6,23 @@ NOT_FOUND = "NOT_FOUND"
 INVALID_ARGUMENT = "INVALID_ARGUMENT"
 UPSTREAM_ERROR = "UPSTREAM_ERROR"
 UNAVAILABLE = "UNAVAILABLE"
+# The user can see the experiment but may not change it
+NOT_ALLOWED = "NOT_ALLOWED"
+# The experiment is in a state that cannot be cancelled
+NOT_CANCELLABLE = "NOT_CANCELLABLE"
+# The named outbox bundle does not exist
+BUNDLE_NOT_FOUND = "BUNDLE_NOT_FOUND"
+# The outbox bundle exists but does not have the expected files
+BUNDLE_INVALID = "BUNDLE_INVALID"
+# A file is above the size limit
+TOO_LARGE = "TOO_LARGE"
+# The remote audit log is unavailable, so state-changing actions are refused (S-8)
+DEGRADED = "DEGRADED"
 
-ALL_CODES = frozenset({NOT_LOGGED_IN, AUTH_FAILED, NOT_FOUND, INVALID_ARGUMENT, UPSTREAM_ERROR, UNAVAILABLE})
+ALL_CODES = frozenset({
+    NOT_LOGGED_IN, AUTH_FAILED, NOT_FOUND, INVALID_ARGUMENT, UPSTREAM_ERROR, UNAVAILABLE,
+    NOT_ALLOWED, NOT_CANCELLABLE, BUNDLE_NOT_FOUND, BUNDLE_INVALID, TOO_LARGE, DEGRADED,
+})
 
 
 class FacadeError(Exception):
