@@ -126,7 +126,7 @@ class TestRequest(unittest.TestCase):
     def test_unknown_route_and_missing_token_make_no_request(self):
         transport = FakeTransport()
         with self.assertRaises(FacadeError) as ctx:
-            make_client(transport).request("/api/cli/cancelExp", {})
+            make_client(transport).request("/api/cli/downloadResult", {})
         self.assertEqual(ctx.exception.code, errors.INVALID_ARGUMENT)
         with self.assertRaises(FacadeError) as ctx:
             make_client(transport, token=None).request(STATUS_ROUTE, {})

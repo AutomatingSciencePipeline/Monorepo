@@ -53,7 +53,7 @@ class TestStdioEndToEnd(unittest.TestCase):
             ("get_experiment_status", {"exp_id": "f" * 24}),
             ("get_experiment_status", {"exp_id": "not-an-id"}),
         ])
-        self.assertEqual(names, ["get_experiment_status", "list_experiments"])
+        self.assertEqual(names, ["cancel_experiment", "get_experiment_status", "list_experiments"])
         listed, status, missing, invalid = results
         self.assertEqual(listed, {"ok": True, "experiments": [{
             "id": fake_glados.KNOWN_EXP_ID, "name": "addNums sweep", "status": "COMPLETED",
@@ -82,6 +82,7 @@ class TestStdioEndToEnd(unittest.TestCase):
             ("get_experiment_status", {"exp_id": 123456}),
             ("get_experiment_status", {}),
             ("list_experiments", {"title": ["*"]}),
+            ("cancel_experiment", {"exp_id": 123456}),
             # This one has the right type, so the tool itself refuses it; it must still be one line
             ("get_experiment_status", {"exp_id": "not-an-id"}),
         ]
@@ -94,6 +95,37 @@ class TestStdioEndToEnd(unittest.TestCase):
         self.assertEqual([(line["tool"], line["result"], line["error_code"]) for line in lines],
                          [(name, "error", "INVALID_ARGUMENT") for name, _ in calls])
         self.assertNotIn("123456", audit_text)
+
+    def test_cancel_round_trip(self):
+        save_token(fake_glados.VALID_TOKEN, self.token_file)
+        _, results = self._run([
+            ("get_experiment_status", {"exp_id": fake_glados.RUNNING_EXP_ID}),
+            ("cancel_experiment", {"exp_id": fake_glados.RUNNING_EXP_ID}),
+            ("cancel_experiment", {"exp_id": fake_glados.RUNNING_EXP_ID}),
+            ("get_experiment_status", {"exp_id": fake_glados.RUNNING_EXP_ID}),
+            ("cancel_experiment", {"exp_id": fake_glados.KNOWN_EXP_ID}),
+            ("cancel_experiment", {"exp_id": "not-an-id"}),
+        ])
+        before, first, second, after, finished, invalid = results
+        self.assertEqual(before["status"], "RUNNING")
+        self.assertEqual(first, {"ok": True, "outcome": "cancel_requested", "status": "CANCELLED"})
+        self.assertEqual(second, {"ok": True, "outcome": "already_cancelled", "status": "CANCELLED"})
+        self.assertEqual(after["status"], "CANCELLED")
+        self.assertEqual(finished, {"ok": False, "error": "NOT_CANCELLABLE"})
+        self.assertEqual(invalid, {"ok": False, "error": "INVALID_ARGUMENT"})
+
+        # A state-changing tool leaves a "started" line before it runs and an outcome line after
+        audit_text = (self.token_file.parent / "audit.log").read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in audit_text.splitlines()]
+        cancel_lines = [(line["result"], line["error_code"]) for line in lines if line["tool"] == "cancel_experiment"]
+        self.assertEqual(cancel_lines, [
+            ("started", None), ("ok", None),
+            ("started", None), ("ok", None),
+            ("started", None), ("error", "NOT_CANCELLABLE"),
+            ("started", None), ("error", "INVALID_ARGUMENT"),
+        ])
+        self.assertNotIn(fake_glados.VALID_TOKEN, audit_text)
+        self.assertNotIn(fake_glados.RUNNING_EXP_ID, audit_text)
 
     def test_wrong_token_and_no_token(self):
         save_token("wrong-token", self.token_file)
