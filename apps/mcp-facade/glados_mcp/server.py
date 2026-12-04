@@ -7,7 +7,10 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from . import config, token_store, tools
+from .errors import UPSTREAM_ERROR, error_result
 from .rest import GladosClient
+
+_LOGGER = logging.getLogger(__name__)
 
 TOOL_NAMES = ("get_experiment_status", "list_experiments")
 
@@ -29,7 +32,7 @@ def build_server(client: GladosClient) -> MCPServer:
         annotations=_READ_ONLY,
     )
     def get_experiment_status(exp_id: str) -> dict[str, Any]:
-        return _guarded(tools.get_experiment_status, client, exp_id)
+        return _guarded("get_experiment_status", tools.get_experiment_status, client, exp_id)
 
     @server.tool(
         name="list_experiments",
@@ -40,17 +43,20 @@ def build_server(client: GladosClient) -> MCPServer:
         annotations=_READ_ONLY,
     )
     def list_experiments(title: str) -> dict[str, Any]:
-        return _guarded(tools.list_experiments, client, title)
+        return _guarded("list_experiments", tools.list_experiments, client, title)
 
     return server
 
 
-def _guarded(tool, client, argument) -> dict:
+def _guarded(name: str, tool, client, *arguments) -> dict:
+    """Run one tool. Every registered tool goes through here, so this is where cross-cutting checks belong."""
     # Fail closed: an unexpected exception must not reach the agent as a traceback (5.4, 5.5)
     try:
-        return tool(client, argument)
+        return tool(client, *arguments)
     except Exception:  # pylint: disable=broad-exception-caught
-        return {"ok": False, "error": "UPSTREAM_ERROR"}
+        # Only the tool name is logged: arguments and the exception text may hold user data (S-5)
+        _LOGGER.warning("tool %s failed with an unexpected error", name)
+        return error_result(UPSTREAM_ERROR)
 
 
 def _configure_logging() -> None:

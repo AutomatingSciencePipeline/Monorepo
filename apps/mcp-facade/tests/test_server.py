@@ -22,5 +22,16 @@ class TestServer(unittest.TestCase):
     def test_unexpected_exception_becomes_fixed_error(self):
         def explode(_client, _arg):
             raise RuntimeError("secret internal detail")
-        self.assertEqual(server_module._guarded(explode, None, "x"),  # pylint: disable=protected-access
-                         {"ok": False, "error": "UPSTREAM_ERROR"})
+        with self.assertLogs("glados_mcp.server", level="WARNING") as logs:
+            result = server_module._guarded("explode", explode, None, "x")  # pylint: disable=protected-access
+        self.assertEqual(result, {"ok": False, "error": "UPSTREAM_ERROR"})
+        # S-5: the log names the tool but carries neither the argument nor the exception text
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("explode", logs.output[0])
+        self.assertNotIn("secret internal detail", logs.output[0])
+
+    def test_guarded_passes_every_argument(self):
+        def join(_client, first, second):
+            return {"ok": True, "joined": first + second}
+        self.assertEqual(server_module._guarded("join", join, None, "a", "b"),  # pylint: disable=protected-access
+                         {"ok": True, "joined": "ab"})
