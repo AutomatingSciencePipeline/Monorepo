@@ -1,4 +1,5 @@
 """MCP server over stdio. Registers only the tools in TOOL_NAMES (S-4)."""
+import functools
 import logging
 import sys
 from typing import Any
@@ -7,7 +8,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from . import config, token_store, tools
-from .errors import UPSTREAM_ERROR, error_result
+from .audit import AUDIT_FILE_NAME, RESULT_ERROR, RESULT_OK, RESULT_STARTED, AuditLog
+from .errors import UNAVAILABLE, UPSTREAM_ERROR, error_result
 from .rest import GladosClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,8 +25,9 @@ INSTRUCTIONS = (
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 
 
-def build_server(client: GladosClient) -> MCPServer:
+def build_server(client: GladosClient, audit: AuditLog) -> MCPServer:
     server = MCPServer(name="glados", instructions=INSTRUCTIONS, log_level="WARNING")
+    run = functools.partial(_guarded, audit)
 
     @server.tool(
         name="get_experiment_status",
@@ -32,7 +35,7 @@ def build_server(client: GladosClient) -> MCPServer:
         annotations=_READ_ONLY,
     )
     def get_experiment_status(exp_id: str) -> dict[str, Any]:
-        return _guarded("get_experiment_status", tools.get_experiment_status, client, exp_id)
+        return run("get_experiment_status", tools.get_experiment_status, client, exp_id)
 
     @server.tool(
         name="list_experiments",
@@ -43,20 +46,37 @@ def build_server(client: GladosClient) -> MCPServer:
         annotations=_READ_ONLY,
     )
     def list_experiments(title: str) -> dict[str, Any]:
-        return _guarded("list_experiments", tools.list_experiments, client, title)
+        return run("list_experiments", tools.list_experiments, client, title)
 
     return server
 
 
-def _guarded(name: str, tool, client, *arguments) -> dict:
-    """Run one tool. Every registered tool goes through here, so this is where cross-cutting checks belong."""
+def _guarded(audit: AuditLog, name: str, tool, client, *arguments, mutating: bool = False) -> dict:
+    """Run one tool and write its line to the local audit log.
+
+    Every registered tool goes through here, so this is where cross-cutting checks belong.
+    A tool that changes state must be registered with `mutating=True`: its attempt is written
+    to the audit log first, and if that write fails the tool does not run (fail closed).
+    """
+    if mutating and not audit.record(name, RESULT_STARTED):
+        _LOGGER.warning("tool %s refused: the local audit log cannot be written", name)
+        return error_result(UNAVAILABLE)
     # Fail closed: an unexpected exception must not reach the agent as a traceback (5.4, 5.5)
     try:
-        return tool(client, *arguments)
+        result = tool(client, *arguments)
     except Exception:  # pylint: disable=broad-exception-caught
         # Only the tool name is logged: arguments and the exception text may hold user data (S-5)
         _LOGGER.warning("tool %s failed with an unexpected error", name)
-        return error_result(UPSTREAM_ERROR)
+        result = error_result(UPSTREAM_ERROR)
+
+    if result.get("ok") is True:
+        written = audit.record(name, RESULT_OK)
+    else:
+        written = audit.record(name, RESULT_ERROR, str(result.get("error")))
+    if not written:
+        # The call has already happened, so its result is still returned
+        _LOGGER.warning("audit line for tool %s could not be written", name)
+    return result
 
 
 def _configure_logging() -> None:
@@ -71,4 +91,5 @@ def serve() -> None:
     base_url = config.get_base_url()
     token_path = config.get_token_path()
     client = GladosClient(base_url, lambda: token_store.load_token(token_path))
-    build_server(client).run("stdio")
+    audit = AuditLog(config.get_home_dir() / AUDIT_FILE_NAME)
+    build_server(client, audit).run("stdio")
