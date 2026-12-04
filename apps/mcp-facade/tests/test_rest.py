@@ -157,7 +157,32 @@ class TestRequest(unittest.TestCase):
         self.assertEqual(transport.calls[0][1], {"execFileID": "f", "userToken": TOKEN, AGENT_FIELD: AGENT_MARKER})
         self.assertEqual(transport.files, [files])
 
-    def test_retries_can_be_turned_off_for_calls_that_are_not_idempotent(self):
+    def test_reserved_names_are_refused_as_file_parts(self):
+        for name in ("token", "userToken", AGENT_FIELD):
+            for mutating in (False, True):
+                with self.subTest(name=name, mutating=mutating):
+                    transport = FakeTransport()
+                    files = {"file": UploadFile("a.py", b"x"), name: UploadFile("b", b"forged")}
+                    with self.assertRaises(FacadeError) as ctx:
+                        make_client(transport).request(STATUS_ROUTE, {}, files=files, mutating=mutating)
+                    self.assertEqual(ctx.exception.code, errors.INVALID_ARGUMENT)
+                    self.assertEqual(transport.calls, [])
+
+    def test_mutating_call_is_not_retried_by_default(self):
+        # The response may be lost after the server acted, so a repeat could act twice
+        transport = FakeTransport(TransportError())
+        with self.assertRaises(FacadeError) as ctx:
+            make_client(transport).request(STATUS_ROUTE, {}, mutating=True)
+        self.assertEqual(ctx.exception.code, errors.UNAVAILABLE)
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_mutating_call_can_opt_in_to_retries(self):
+        transport = FakeTransport(TransportError(), (200, {"ok": 1}))
+        self.assertEqual(make_client(transport).request(STATUS_ROUTE, {}, mutating=True, max_retries=1),
+                         (200, {"ok": 1}))
+        self.assertEqual(len(transport.calls), 2)
+
+    def test_retries_can_be_turned_off_for_a_read(self):
         transport = FakeTransport(TransportError())
         with self.assertRaises(FacadeError) as ctx:
             make_client(transport).request(STATUS_ROUTE, {}, max_retries=0)
@@ -216,13 +241,27 @@ class TestUrllibTransport(unittest.TestCase):
 
     def test_multipart_round_trip(self):
         content = bytes(range(256)) * 8
-        status, _ = urllib_transport(self.base_url + STATUS_ROUTE,
-                                     {"userToken": fake_glados.VALID_TOKEN, "eid": fake_glados.KNOWN_EXP_ID}, 5,
-                                     files={"file": UploadFile("exp.bin", content)})
+        status, body = urllib_transport(self.base_url + fake_glados.UPLOAD_ROUTE,
+                                        {"userToken": fake_glados.VALID_TOKEN}, 5,
+                                        files={"file": UploadFile("exp.bin", content)})
         self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["fileId"], fake_glados.UPLOADED_FILE_ID)
         recorded = self.server.requests[-1]
-        self.assertEqual(recorded.fields, {"userToken": fake_glados.VALID_TOKEN, "eid": fake_glados.KNOWN_EXP_ID})
+        self.assertEqual(recorded.path, fake_glados.UPLOAD_ROUTE)
+        self.assertEqual(recorded.fields, {"userToken": fake_glados.VALID_TOKEN})
         self.assertEqual(recorded.files, {"file": ("exp.bin", content)})
+
+    def test_json_routes_refuse_multipart(self):
+        # Catches a read tool that switches encodings by accident
+        for route, fields in ((STATUS_ROUTE, {"eid": fake_glados.KNOWN_EXP_ID}), (QUERY_ROUTE, {"exp_title": "*"})):
+            with self.subTest(route=route):
+                status, _ = urllib_transport(self.base_url + route, {"userToken": fake_glados.VALID_TOKEN, **fields},
+                                             5, files={"file": UploadFile("exp.bin", b"data")})
+                self.assertEqual(status, 400)
+
+    def test_upload_route_needs_a_file_part(self):
+        status, _ = urllib_transport(self.base_url + fake_glados.UPLOAD_ROUTE, {"token": fake_glados.VALID_TOKEN}, 5)
+        self.assertEqual(status, 400)
 
     def test_every_request_is_recorded(self):
         urllib_transport(self.base_url + STATUS_ROUTE, {"token": "bad"}, 5)

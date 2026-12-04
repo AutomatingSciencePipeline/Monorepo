@@ -24,6 +24,9 @@ _RESERVED_FIELDS = frozenset({JSON_TOKEN_FIELD, FORM_TOKEN_FIELD, AGENT_FIELD})
 MAX_BODY_BYTES = 1_000_000
 DEFAULT_TIMEOUT_SECONDS = 10
 DEFAULT_MAX_RETRIES = 2
+# A state-changing call is sent once unless the tool asks for more: if the response is lost after
+# the server acted, a repeat could act a second time (for example create a duplicate experiment)
+MUTATING_MAX_RETRIES = 0
 
 
 class TransportError(Exception):
@@ -118,10 +121,13 @@ class GladosClient:
 
         The caller maps the status and the body's error code to a facade error code. Only 401 is
         mapped here, because it means the same thing on every route. `files` (name -> UploadFile)
-        makes the request a multipart form. `mutating` adds the agent marker. A call that is not
-        safe to repeat must pass `max_retries=0`.
+        makes the request a multipart form. `mutating` adds the agent marker and turns retries off;
+        a mutating call that is safe to repeat can pass its own `max_retries`.
         """
         if route not in ALLOWED_ROUTES:
+            raise FacadeError(INVALID_ARGUMENT)
+        # A file part with a reserved name would put a second credential or marker field on the wire
+        if files is not None and not _RESERVED_FIELDS.isdisjoint(files):
             raise FacadeError(INVALID_ARGUMENT)
         token = self._token_loader()
         if not token:
@@ -134,7 +140,9 @@ class GladosClient:
             payload[AGENT_FIELD] = AGENT_MARKER
         url = self._base_url + route
         extra = {} if files is None else {"files": files}
-        attempts = (self._max_retries if max_retries is None else max_retries) + 1
+        if max_retries is None:
+            max_retries = MUTATING_MAX_RETRIES if mutating else self._max_retries
+        attempts = max_retries + 1
 
         # Retry only transport failures; an HTTP response of any status is final
         for attempt in range(attempts):

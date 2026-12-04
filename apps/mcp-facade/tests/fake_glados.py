@@ -12,6 +12,10 @@ from typing import NamedTuple
 
 VALID_TOKEN = "fake-valid-token"
 KNOWN_EXP_ID = "0123456789abcdef01234567"
+UPLOAD_ROUTE = "/api/cli/uploadFile"
+UPLOADED_FILE_ID = "fedcba9876543210fedcba98"
+# These routes read a JSON body, so the real server cannot serve them a multipart form
+_JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp"})
 
 EXPERIMENT = {
     "id": KNOWN_EXP_ID,
@@ -56,7 +60,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # pylint: disable=invalid-name
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         content_type = self.headers.get("Content-Type", "")
-        if content_type.startswith("multipart/form-data"):
+        is_multipart = content_type.startswith("multipart/form-data")
+        if is_multipart:
             fields, files = parse_multipart(content_type, raw)
             token = fields.get("userToken")
         else:
@@ -69,8 +74,16 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Location", "https://example.com/")
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif is_multipart and self.path in _JSON_ROUTES:
+            self._send(400, {"error": "Other"})
         elif token != VALID_TOKEN:
             self._send(401, {"error": "unauthorized"})
+        elif self.path == UPLOAD_ROUTE:
+            if "file" in files:
+                self._send(200, {"message": "Upload successful", "fileId": UPLOADED_FILE_ID,
+                                 "fileName": files["file"][0], "reuse": False})
+            else:
+                self._send(400, {"message": "File or userToken missing"})
         elif self.path == "/api/cli/status":
             if fields.get("eid") == KNOWN_EXP_ID:
                 self._send(200, {"success": True, "status": "COMPLETED", "current_permutation": 100,

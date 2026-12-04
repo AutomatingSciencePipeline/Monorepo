@@ -1,7 +1,12 @@
+import tempfile
 import unittest
 from pathlib import Path
 
 from glados_mcp.config import DEFAULT_BASE_URL, ConfigError, get_base_url, get_home_dir, get_token_path
+
+# Built from the platform's temp directory so the path is absolute on Windows as well as POSIX
+HOME = Path(tempfile.gettempdir()) / "glados-home"
+TOKEN_FILE = Path(tempfile.gettempdir()) / "t"
 
 
 class TestBaseUrl(unittest.TestCase):
@@ -27,14 +32,14 @@ class TestTokenPath(unittest.TestCase):
         self.assertEqual(get_token_path({}), Path.home() / ".glados" / "mcp_token")
 
     def test_override(self):
-        self.assertEqual(get_token_path({"GLADOS_MCP_TOKEN_FILE": "/tmp/t"}), Path("/tmp/t"))
+        self.assertEqual(get_token_path({"GLADOS_MCP_TOKEN_FILE": str(TOKEN_FILE)}), TOKEN_FILE)
 
     def test_follows_the_home_dir(self):
-        self.assertEqual(get_token_path({"GLADOS_MCP_HOME": "/tmp/glados-home"}), Path("/tmp/glados-home/mcp_token"))
+        self.assertEqual(get_token_path({"GLADOS_MCP_HOME": str(HOME)}), HOME / "mcp_token")
 
     def test_token_file_override_wins_over_home_dir(self):
-        env = {"GLADOS_MCP_HOME": "/tmp/glados-home", "GLADOS_MCP_TOKEN_FILE": "/tmp/t"}
-        self.assertEqual(get_token_path(env), Path("/tmp/t"))
+        env = {"GLADOS_MCP_HOME": str(HOME), "GLADOS_MCP_TOKEN_FILE": str(TOKEN_FILE)}
+        self.assertEqual(get_token_path(env), TOKEN_FILE)
 
 
 class TestHomeDir(unittest.TestCase):
@@ -43,7 +48,7 @@ class TestHomeDir(unittest.TestCase):
         self.assertEqual(get_home_dir({"GLADOS_MCP_HOME": "  "}), Path.home() / ".glados")
 
     def test_override(self):
-        self.assertEqual(get_home_dir({"GLADOS_MCP_HOME": "/tmp/glados-home"}), Path("/tmp/glados-home"))
+        self.assertEqual(get_home_dir({"GLADOS_MCP_HOME": str(HOME)}), HOME)
 
     def test_relative_override_refused(self):
         for bad in ("glados-home", "./glados-home", "../glados-home"):
