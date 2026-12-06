@@ -2,11 +2,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from glados_mcp.config import DEFAULT_BASE_URL, ConfigError, get_base_url, get_home_dir, get_token_path
+from glados_mcp.config import DEFAULT_BASE_URL, ConfigError, get_base_url, get_home_dir, get_max_download_bytes, get_token_path
 
 # Built from the platform's temp directory so the path is absolute on Windows as well as POSIX
 HOME = Path(tempfile.gettempdir()) / "glados-home"
 TOKEN_FILE = Path(tempfile.gettempdir()) / "t"
+
+
+class TestDownloadLimit(unittest.TestCase):
+    def test_decimal_mb_and_override(self):
+        self.assertEqual(get_max_download_bytes({}), 10_000_000)
+        self.assertEqual(get_max_download_bytes({"GLADOS_MCP_MAX_DOWNLOAD_MB": "25"}), 25_000_000)
+
+    def test_invalid_value_is_a_configuration_error(self):
+        for value in ("", "0", "-1", "1.5", "1_000", "unlimited", "10 MB"):
+            with self.subTest(value=value), self.assertRaises(ConfigError):
+                get_max_download_bytes({"GLADOS_MCP_MAX_DOWNLOAD_MB": value})
 
 
 class TestBaseUrl(unittest.TestCase):

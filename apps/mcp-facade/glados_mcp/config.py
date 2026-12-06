@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_BASE_URL = "https://glados.csse.rose-hulman.edu"
+DEFAULT_MAX_DOWNLOAD_MB = 10
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -44,3 +45,17 @@ def get_token_path(env=None) -> Path:
     if override:
         return Path(override)
     return get_home_dir(env) / "mcp_token"
+
+
+def get_max_download_bytes(env=None) -> int:
+    """Return the per-artifact download cap in bytes, using decimal megabytes."""
+    env = os.environ if env is None else env
+    raw = env.get("GLADOS_MCP_MAX_DOWNLOAD_MB", str(DEFAULT_MAX_DOWNLOAD_MB)).strip()
+    if raw.isascii() and raw.isdecimal():
+        try:
+            megabytes = int(raw)
+            if megabytes > 0:
+                return megabytes * 1_000_000
+        except ValueError:
+            pass
+    raise ConfigError("GLADOS_MCP_MAX_DOWNLOAD_MB must be a positive whole number of MB")

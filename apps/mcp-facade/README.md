@@ -15,10 +15,13 @@ Agent ──MCP over stdio──> facade ──HTTPS + token──> GLADOS /api/
 |---|---|---|
 | `list_experiments` | `title`: exact experiment name, or `"*"` for all | `id, name, status, started_on, current_permutation, total_permutations` per experiment |
 | `get_experiment_status` | `exp_id`: 24-character hex id | `status, current_permutation, total_permutations` |
+| `fetch_results` | `exp_id` | Saves the results CSV as `results.csv`; returns `exp_id, artifact, bytes` |
+| `fetch_logs` | `exp_id` | Saves the experiment log as `logs.txt`; returns `exp_id, artifact, bytes` |
+| `fetch_zip` | `exp_id` | Saves the ZIP of trial outputs as `project.zip`; returns `exp_id, artifact, bytes` |
 
-Both are read-only. Every result has `"ok": true|false`. On failure, `error` is one of `NOT_LOGGED_IN`, `AUTH_FAILED`, `NOT_FOUND`, `INVALID_ARGUMENT`, `UPSTREAM_ERROR`, `UNAVAILABLE`. Upstream error text is never passed through.
+Downloads are available to the owner and users explicitly listed on the experiment. Each fetch saves the original bytes under `~/.glados/handoff/<exp_id>/`. The agent receives only the experiment ID, artifact kind (`results`, `logs`, or `zip`), byte count and `ok`. A completed download replaces the previous copy; a failed download preserves it.
 
-> `get_experiment_status` depends on `/api/cli/status`, which returns `not_found` for every experiment until #701 is merged.
+Every result has `"ok": true|false`. On failure, `error` is one of `NOT_LOGGED_IN`, `AUTH_FAILED`, `NOT_FOUND`, `INVALID_ARGUMENT`, `TOO_LARGE`, `UPSTREAM_ERROR`, `UNAVAILABLE`. Upstream error text is never passed through.
 
 ## Setup
 
@@ -47,21 +50,23 @@ claude mcp add glados -e PYTHONPATH="$(pwd)" -- "$(pipenv --py)" -m glados_mcp s
 |---|---|---|
 | `GLADOS_BASE_URL` | `https://glados.csse.rose-hulman.edu` | Must be `https`. Plain `http` is only allowed for `localhost`/`127.0.0.1`, for example a Tilt port-forward or `ssh -L 3000:localhost:3000 <dev-server>`. Production is only reachable on the Rose-Hulman network. |
 | `GLADOS_MCP_TOKEN_FILE` | `~/.glados/mcp_token` | Mainly for tests. |
+| `GLADOS_MCP_HOME` | `~/.glados` | Absolute directory containing local facade data, including `handoff/`. |
+| `GLADOS_MCP_MAX_DOWNLOAD_MB` | `10` | Per-file limit for all three fetch tools, in whole decimal MB (1 MB = 1,000,000 bytes). Set it in the MCP host environment and restart the facade to apply it. |
 
 ## Security properties
 
 These map to the invariants in the agentic plan, and each has tests in `tests/`.
 
-- **Token confinement (S-3).** The token is attached only in `rest.py` and never appears in tool results or errors. If a GLADOS response ever contains the token, the call fails with `UPSTREAM_ERROR`.
-- **Bounded tool surface (S-4).** Only the two tools above are registered. Each takes one validated string. There are no paths, URLs or endpoints in arguments.
+- **Token confinement (S-3).** The token is attached only in `rest.py`. The facade checks metadata responses and streamed artifacts for an echoed token and rejects them with `UPSTREAM_ERROR`. For a failed download request it returns a code based on HTTP status and discards the upstream error body.
+- **Bounded tool surface (S-4).** Only the tools above are registered. Each takes one validated string. File names and download routes are fixed by the facade.
 - **Response allowlist (I-3, S-1).** Only listed scalar fields are returned. Unknown fields (including `tags`) are dropped, never invented.
 - **Egress (S-6).** Requests go only to `GLADOS_BASE_URL` over verified TLS, with redirects and proxies disabled. `login` is a separate command that talks to GitHub, not part of the MCP server.
-- **Errors (5.4, 5.5).** Every failure becomes a fixed code. Transport failures are retried at most twice (I-1); HTTP errors are not retried.
+- **Errors (5.4, 5.5).** Every failure becomes a fixed code. Metadata reads retry transport failures at most twice. A fetch makes one download request and can be invoked again after a failure.
 - **No network listener.** stdio only, so nothing else on the network can pose as the agent (plan §7).
 
 ### Known limitation
 
-The agent's shell runs as the same OS user as the facade, so it could read `~/.glados/mcp_token` directly. Until the facade runs under a separate OS user, add a deny rule to your Claude Code settings:
+The agent's shell runs as the same OS user as the facade. The MCP tools keep artifact contents out of their responses, but a shell with that user's filesystem permissions can read both the handoff files and the token directly. Until the facade runs under a separate OS user, add a deny rule to your Claude Code settings (use the configured directory if you changed `GLADOS_MCP_HOME`):
 
 ```json
 {
