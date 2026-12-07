@@ -17,6 +17,7 @@ Here, "phase" means a block of calendar time with a demo at the end. Each phase 
 | Client questions in proposal §9 | Answered at the client meeting in the week of 2026-11-02. Questions the client did not discuss keep the default the team proposed. Each decision is marked **CLIENT-DECISION(n)**, where *n* is the row in Section 9 of this document. | Section 9 records every answer. |
 | Team split | Vertical by feature, three tracks per phase | Team decision. Shared conventions are enforced through `AGENTS.md` / `CLAUDE.md` because every member codes with an AI coding agent (Appendix A). |
 | Calendar | Quarter system, 10-week quarters | Fall quarter has about two weeks left as of 2026-10-29. Winter and spring quarters follow. The project does not have to end exactly at the end of spring. |
+| Phase 1 length | Three weeks instead of five, finished before the Christmas break | Team decision, 2026-12-07. The winter quarter has only three weeks before the break, so each track finishes its own work in those weeks. The joint end-to-end run and the client demo follow in the first week after the break (Section 4.4). |
 
 ### 1.2 Current state (2026-10-29)
 
@@ -29,8 +30,8 @@ Here, "phase" means a block of calendar time with a demo at the end. Each phase 
 | Phase | When | Theme | Demo at the end |
 |---|---|---|---|
 | 0 | Fall quarter, remaining 2 weeks | Close out and align | Roadmap and REST contract approved by client |
-| 1 | Winter weeks 1-5 | Manual mode complete | Agent submits addNums, result lands in the handoff region, user releases it, every mutation is audited |
-| 2 | Winter weeks 6-10 | Auto mode foundation | User opens a session from the CLI; agent creates a run inside the bounds; an out-of-bounds run is refused |
+| 1 | Winter weeks 1-3 (before the Christmas break) | Manual mode complete | Agent submits addNums, result lands in the handoff region, user releases it, every mutation is audited. The demo is given in winter week 4, the first week after the break. |
+| 2 | Winter weeks 4-10 | Auto mode foundation | User opens a session from the CLI; agent creates a run inside the bounds; an out-of-bounds run is refused |
 | 3 | Spring weeks 1-4 | Auto mode integration and hardening | "Try x from 1 to 20 and tell me what you see" works against the dev cluster; invariant tests run in CI |
 | 4 | Spring weeks 5-9 | Automatic tuning loop | Agent runs at least three rounds on its own, stops by a rule, and returns a report |
 | 5 | Spring week 10 | Handoff | Final documentation and presentation |
@@ -52,9 +53,17 @@ Tracks are called **T1, T2, T3** in every phase. The same person keeps the same 
 | T3 | Write the shared conventions from Appendix A into `apps/mcp-facade/AGENTS.md` and `apps/frontend/app/api/cli/AGENTS.md`, with a `CLAUDE.md` next to each that imports it. Fill the REST contract table (Appendix B) for every Phase 1 route. | Both files merged; each Phase 1 route has an owner and a contract row. |
 | All | Send proposal §9 questions to the client with this roadmap, and record the answers in the proposal. Agree on who is T1/T2/T3. | Client meeting held (week of 2026-11-02) and Section 9 of this document updated. Answers recorded in proposal §9.1. Still to do: assign T1/T2/T3. |
 
-## 4. Phase 1: Manual mode complete (winter weeks 1-5)
+## 4. Phase 1: Manual mode complete (winter weeks 1-3)
 
 **Goal:** the agent can do everything a CLI user can do (submit, watch, cancel, fetch results) under the rules of the original plan. Results never reach the agent directly; they go to the handoff region. Every mutation is audited remotely and locally. This is proposal §8 milestone 2 and original plan §8.1.
+
+**Schedule:** this phase was planned for five weeks and is now three, because the winter quarter has only three weeks before the Christmas break. The scope of the three tracks is unchanged. Each track finishes its own server work, facade work, and tests, with its PRs merged, before the break. Only the joint end-to-end run and the client demo move to the first week after the break (Section 4.4).
+
+| Week | Each track |
+|---|---|
+| 1 | Shared-file PRs (`errors.py`, `rest.py`, `server.py`, the `agent_audit` schema) opened and reviewed first, so feature PRs can depend on them. Server routes and refusal tests started. |
+| 2 | Facade tools and their tests against `fake_glados`. |
+| 3 | Remaining tests, documentation, review, and merge. Every track's tests pass in CI. |
 
 ### 4.1 T1: Write operations and the local audit log
 
@@ -116,19 +125,26 @@ Tracks are called **T1, T2, T3** in every phase. The same person keeps the same 
 - Server unit test: a mocked insert failure makes `submitExp` return 503 and leaves no experiment behind.
 - Manual integration script for plan §8.3: scale the MongoDB pod to zero on the dev cluster, run the mutating tools, scale back up, confirm the gap record exists.
 
-### 4.4 Shared integration (week 5)
+### 4.4 Shared integration (week 3 and the first week after the break)
+
+Before the break (end of week 3):
+
+- All three tracks' PRs are merged and their tests run in the existing CI workflow.
+
+First week after the break (winter week 4, alongside the start of Phase 2):
 
 - End-to-end run of addNums in manual mode against the dev cluster through a Tilt port-forward: login, upload, submit, poll status, cancel one run, fetch results, release, read released.
-- All three tracks' tests run in the existing CI workflow.
 - Client demo.
 
-**Phase 1 done when** the end-to-end run above passes, every mutation has a row in `agent_audit` and a line in the local log, and a MongoDB outage makes submit fail with `DEGRADED`.
+**Phase 1 done when** every track's work is merged with CI passing before the Christmas break, and, after the break, the end-to-end run above passes, every mutation has a row in `agent_audit` and a line in the local log, and a MongoDB outage makes submit fail with `DEGRADED`.
 
-## 5. Phase 2: Auto mode foundation (winter weeks 6-10)
+## 5. Phase 2: Auto mode foundation (winter weeks 4-10)
 
 **Goal:** the server knows which experiments are non-sensitive, knows what an auto session is, and enforces its limits. The facade exposes the session tools. This is proposal §6.1 without the end-to-end agent run, which is Phase 3.
 
-Phase 2 is the most server-heavy phase. T3 depends on T2's session routes. T2 writes the contract rows for the session routes in Appendix B by the end of week 6 so T3 can code against `fake_glados` from week 7.
+Phase 2 starts two weeks earlier than first planned because Phase 1 was shortened to three weeks. Its first week (week 4) is shared with the Phase 1 end-to-end run and client demo.
+
+Phase 2 is the most server-heavy phase. T3 depends on T2's session routes. T2 writes the contract rows for the session routes in Appendix B by the end of week 5 so T3 can code against `fake_glados` from week 6.
 
 ### 5.1 T1: Sensitivity classification (S-9, proposal §5.1)
 
@@ -276,7 +292,8 @@ Answers from the client meeting in the week of 2026-11-02. A question the client
 |---|---|
 | Three people editing shared files (`errors.py`, `rest.py` route allowlist, `server.py` tool registry, the audit schema) | Appendix A rule: shared files change only in small, separate PRs that all three review. Coding agents follow the same rule through `AGENTS.md`. |
 | Everyone needs both TypeScript and Python | Phase 1 tracks are facade-heavy and Phase 2 tracks are server-heavy, so each person meets each stack with a small first task. The contract table (Appendix B) is the shared vocabulary. |
-| T3 blocked on T2 in Phase 2 | Contract rows written by end of week 6; `fake_glados` handlers written from the contract, not from the implementation. |
+| T3 blocked on T2 in Phase 2 | Contract rows written by end of week 5; `fake_glados` handlers written from the contract, not from the implementation. |
+| Phase 1 compressed from five weeks to three | Scope is unchanged, so the time comes out of integration: the joint end-to-end run and the client demo move to the first week after the break. Shared-file PRs go first in week 1 so the tracks do not block each other. If a track is not merged by the break, it finishes in week 4 before the end-to-end run. |
 | GitHub rate limit (5,000 requests per hour) with polling | Facade poll cadence (30 s per experiment) and call caps from §5.4 are in Phase 2 T3. |
 | Production TLS certificate expired 2026-10-23 | Demos use the dev cluster until renewed. Raise with infrastructure in Phase 0. |
 | Phase 4 slips | Phases 1-3 are a complete, demoable product on their own. |
