@@ -1,11 +1,12 @@
 """MCP server over stdio. Registers only the tools in TOOL_NAMES (S-4)."""
+import json
 import logging
 import sys
 from functools import partial
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from . import config, handoff, token_store, tools
 from .errors import UPSTREAM_ERROR, error_result
@@ -24,11 +25,20 @@ INSTRUCTIONS = (
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 _DOWNLOAD = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+_DownloadResult = Annotated[CallToolResult, dict[str, Any]]
 
 
 def build_server(client: GladosClient) -> MCPServer:
     server = MCPServer(name="glados", instructions=INSTRUCTIONS, log_level="WARNING")
-    download = partial(handoff.fetch, home=config.get_home_dir().resolve(), max_bytes=config.get_max_download_bytes())
+    fetch = partial(handoff.fetch, home=config.get_home_dir().resolve(), max_bytes=config.get_max_download_bytes())
+
+    def download(name: str, exp_id: str, route: str) -> CallToolResult:
+        payload = _guarded(name, fetch, client, exp_id, route)
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(payload, indent=2))],
+            structured_content=payload,
+            is_error=not payload["ok"],
+        )
 
     @server.tool(
         name="get_experiment_status",
@@ -51,18 +61,18 @@ def build_server(client: GladosClient) -> MCPServer:
 
     @server.tool(name="fetch_results", annotations=_DOWNLOAD,
                  description="Save the experiment's results CSV to local handoff. Returns download metadata.")
-    def fetch_results(exp_id: str) -> dict[str, Any]:
-        return _guarded("fetch_results", download, client, exp_id, RESULTS_ROUTE)
+    def fetch_results(exp_id: str) -> _DownloadResult:
+        return download("fetch_results", exp_id, RESULTS_ROUTE)
 
     @server.tool(name="fetch_logs", annotations=_DOWNLOAD,
                  description="Save the experiment log to local handoff. Returns download metadata.")
-    def fetch_logs(exp_id: str) -> dict[str, Any]:
-        return _guarded("fetch_logs", download, client, exp_id, LOGS_ROUTE)
+    def fetch_logs(exp_id: str) -> _DownloadResult:
+        return download("fetch_logs", exp_id, LOGS_ROUTE)
 
     @server.tool(name="fetch_zip", annotations=_DOWNLOAD,
                  description="Save the experiment's ZIP of trial outputs to local handoff. Returns download metadata.")
-    def fetch_zip(exp_id: str) -> dict[str, Any]:
-        return _guarded("fetch_zip", download, client, exp_id, ZIP_ROUTE)
+    def fetch_zip(exp_id: str) -> _DownloadResult:
+        return download("fetch_zip", exp_id, ZIP_ROUTE)
 
     return server
 

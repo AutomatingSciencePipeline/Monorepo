@@ -23,6 +23,8 @@ Downloads are available to the owner and users explicitly listed on the experime
 
 Every result has `"ok": true|false`. On failure, `error` is one of `NOT_LOGGED_IN`, `AUTH_FAILED`, `NOT_FOUND`, `INVALID_ARGUMENT`, `TOO_LARGE`, `UPSTREAM_ERROR`, `UNAVAILABLE`. Upstream error text is never passed through.
 
+The three download tools also set the MCP `isError` flag to `true` on failure and `false` on success. Clients can read the same JSON payload from `structuredContent` or the text content block.
+
 ## Setup
 
 Requires Python 3.12 (the `mcp` SDK needs 3.10+).

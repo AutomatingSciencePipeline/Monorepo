@@ -1,5 +1,6 @@
 """End to end: a real MCP client launches the facade over stdio, which calls a fake GLADOS server."""
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ DOWNLOADS = (
     ("fetch_logs", "/api/cli/downloadLogs", "logs", "logs.txt"),
     ("fetch_zip", "/api/cli/downloadZip", "zip", "project.zip"),
 )
+DOWNLOAD_NAMES = {name for name, _, _, _ in DOWNLOADS}
 
 
 async def _run_session(base_url: str, token_file: Path, calls, overrides):
@@ -31,7 +33,7 @@ async def _run_session(base_url: str, token_file: Path, calls, overrides):
                 await session.initialize()
                 listed = await session.list_tools()
                 results = [await session.call_tool(name, args) for name, args in calls]
-    return sorted(tool.name for tool in listed.tools), results
+    return listed.tools, results
 
 
 class TestStdioEndToEnd(unittest.TestCase):
@@ -46,31 +48,43 @@ class TestStdioEndToEnd(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run(self, calls, **overrides):
-        names, results = asyncio.run(asyncio.wait_for(
+        tools, results = asyncio.run(asyncio.wait_for(
             _run_session(self.base_url, self.token_file, calls, overrides), timeout=60))
         # Check both MCP content representations and the entire subprocess diagnostic stream.
         diagnostics = (self.token_file.parent / "stderr.txt").read_text(encoding="utf-8")
         audit_file = self.token_file.parent / "audit.log"
         if audit_file.exists():
             diagnostics += audit_file.read_text(encoding="utf-8")
-        for result in results:
+        for (name, _), result in zip(calls, results, strict=True):
             diagnostics += result.model_dump_json()
+            if name in DOWNLOAD_NAMES:
+                with self.subTest(tool=name):
+                    payload = result.structured_content
+                    self.assertIsInstance(payload, dict)
+                    self.assertIs(result.is_error, not payload["ok"])
+                    self.assertEqual([item.type for item in result.content], ["text"])
+                    self.assertEqual(json.loads(result.content[0].text), payload)
         for private in (fake_glados.VALID_TOKEN, fake_glados.SHARED_TOKEN, fake_glados.UNSHARED_TOKEN,
                         "PRIVATE-CSV-CONTENT", "PRIVATE-LOG-CONTENT", "PRIVATE-ZIP-CONTENT",
                         self.token_file.parent.name):
             self.assertNotIn(private, diagnostics)
-        return names, [result.structured_content for result in results]
+        return tools, [result.structured_content for result in results]
 
     def test_full_round_trip(self):
         save_token(fake_glados.VALID_TOKEN, self.token_file)
-        names, results = self._run([
+        tools, results = self._run([
             ("list_experiments", {"title": "*"}),
             ("get_experiment_status", {"exp_id": fake_glados.KNOWN_EXP_ID}),
             ("get_experiment_status", {"exp_id": "f" * 24}),
             ("get_experiment_status", {"exp_id": "not-an-id"}),
         ])
-        self.assertEqual(names, ["fetch_logs", "fetch_results", "fetch_zip", "get_experiment_status",
-                                 "list_experiments"])
+        self.assertEqual(sorted(tool.name for tool in tools),
+                         ["fetch_logs", "fetch_results", "fetch_zip", "get_experiment_status", "list_experiments"])
+        for tool in tools:
+            if tool.name in DOWNLOAD_NAMES:
+                with self.subTest(tool=tool.name):
+                    self.assertIsInstance(tool.output_schema, dict)
+                    self.assertEqual(tool.output_schema.get("type"), "object")
         listed, status, missing, invalid = results
         self.assertEqual(listed, {"ok": True, "experiments": [{
             "id": fake_glados.KNOWN_EXP_ID, "name": "addNums sweep", "status": "COMPLETED",
