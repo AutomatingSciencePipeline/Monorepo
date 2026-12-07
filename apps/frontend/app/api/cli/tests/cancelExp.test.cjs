@@ -21,8 +21,8 @@ function harness(options = {}) {
   };
   const service = {
     AuditUnavailableError,
-    cancelExperimentFromCli: async (eid, userId) => {
-      calls.cancel.push({ eid, userId });
+    cancelExperimentFromCli: async (eid, userId, agentId) => {
+      calls.cancel.push({ eid, userId, agentId });
       if (options.serviceError) throw options.serviceError;
       return options.result ?? { ok: true, outcome: 'cancel_requested', status: 'CANCELLED' };
     },
@@ -50,7 +50,7 @@ test('cancelExp: accepted cancellation returns 202 and does not claim the Job ha
   assert.deepEqual(await response.json(), {
     success: true, eid: EID, outcome: 'cancel_requested', status: 'CANCELLED', job_termination_confirmed: false,
   });
-  assert.deepEqual(calls.cancel, [{ eid: EID, userId: OWNER }]);
+  assert.deepEqual(calls.cancel, [{ eid: EID, userId: OWNER, agentId: null }]);
 });
 
 test('cancelExp: a repeated cancel returns 200 with already_cancelled', async () => {
@@ -63,7 +63,13 @@ test('cancelExp: a repeated cancel returns 200 with already_cancelled', async ()
 test('cancelExp: the service receives the authenticated identity, not request fields', async () => {
   const { post, calls } = harness({ identity: OWNER });
   await post(jsonRequest({ ...VALID, userId: '507f1f77bcf86cd799439013', role: 'admin', isAdmin: true }));
-  assert.deepEqual(calls.cancel, [{ eid: EID, userId: OWNER }]);
+  assert.deepEqual(calls.cancel, [{ eid: EID, userId: OWNER, agentId: null }]);
+});
+
+test('cancelExp: the agent marker is passed on so the cancellation is audited', async () => {
+  const { post, calls } = harness();
+  assert.equal((await post(jsonRequest({ ...VALID, agent: 'glados-mcp' }))).status, 202);
+  assert.deepEqual(calls.cancel, [{ eid: EID, userId: OWNER, agentId: 'glados-mcp' }]);
 });
 
 for (const [label, body] of [
@@ -75,6 +81,9 @@ for (const [label, body] of [
   ['a short eid', { token: TOKEN, eid: '1234' }],
   ['a non-hex eid', { token: TOKEN, eid: 'z'.repeat(24) }],
   ['an object eid', { token: TOKEN, eid: { $ne: null } }],
+  ['an unknown agent marker', { ...VALID, agent: 'other-agent' }],
+  ['an empty agent marker', { ...VALID, agent: '' }],
+  ['a non-string agent marker', { ...VALID, agent: ['glados-mcp'] }],
 ]) {
   test(`cancelExp: ${label} returns 400 before authentication or cancellation`, async () => {
     const { post, calls } = harness();

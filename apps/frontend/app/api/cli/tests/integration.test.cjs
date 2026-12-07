@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { loadSource, frontendRequire } = require('./helpers.cjs');
+const { loadSource, frontendRequire, fakeAgentAudit } = require('./helpers.cjs');
 
 const { ObjectId } = frontendRequire('mongodb');
 const USER_ID = '507f1f77bcf86cd799439011';
@@ -77,6 +77,8 @@ function setup({ githubStatus = 200 } = {}) {
     return loadSource(`app/api/cli/${name}/route.ts`, {
       '../../../../tokenAuth': auth,
       '../../../../lib/mongodb': mongodb,
+      // These requests carry no agent marker, so the audit log is never used.
+      '../../../../lib/agentAudit': fakeAgentAudit({ auditError: true }).module,
     }).POST;
   }
   return { route, calls, documents };

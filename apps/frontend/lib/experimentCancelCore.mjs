@@ -125,7 +125,7 @@ export async function cancelExperiment(expId, actor, deps) {
  * @param {string} expId
  * @param {CancelActor} actor
  * @param {CancelDeps} deps
- * @param {{ user_id: string, action_type: string, agent_id: string }} auditRequest
+ * @param {import("./agentAuditCore.mjs").AuditRequest} auditRequest
  * @param {<T>(request: object, action: () => Promise<T>) => Promise<T>} audit
  * @returns {Promise<CancelResult>}
  */

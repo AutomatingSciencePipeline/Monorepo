@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AuditUnavailableError, withAudit } from "../lib/agentAuditCore.mjs";
+import { AuditUnavailableError, manualAgentAuditRequest, withAudit } from "../lib/agentAuditCore.mjs";
 import { cancelExperiment, cancelExperimentAudited } from "../lib/experimentCancelCore.mjs";
 
 const OWNER = "507f1f77bcf86cd799439011";
@@ -170,7 +170,7 @@ function fakeAudit(opts = {}) {
   return { audit, records };
 }
 
-const AUDIT_REQUEST = { user_id: OWNER, action_type: "cancel_experiment", agent_id: "cli" };
+const AUDIT_REQUEST = manualAgentAuditRequest(OWNER, "cancel_experiment", "glados-mcp");
 
 test("audited cancel writes pending then success around the side effects", async () => {
   const { deps } = fakeDeps();

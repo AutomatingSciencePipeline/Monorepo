@@ -25,6 +25,26 @@ export function invalidArguments(): Response {
     return NextResponse.json({ error: 'Other' }, { status: 400 });
 }
 
+// The MCP facade adds this fixed field to every state-changing request (S-8). A marked request is
+// written to agent_audit before it acts; an unmarked one is ordinary CLI use and is not audited.
+export const AGENT_FIELD = 'agent';
+export const AGENT_MARKER = 'glados-mcp';
+
+/**
+ * Reads the agent marker from a request field. Returns the agent id for a marked request, null for
+ * an unmarked one, and undefined for any other value, which callers must reject: an unrecognized
+ * marker could be an agent the audit trigger doesn't know about, so it is not treated as unmarked.
+ */
+export function readAgentMarker(value: unknown): string | null | undefined {
+    if (value === undefined || value === null) return null;
+    return value === AGENT_MARKER ? AGENT_MARKER : undefined;
+}
+
+/** S-8 fail closed: the audit record could not be written, so the route did nothing. */
+export function degraded(): Response {
+    return NextResponse.json({ success: false, error: 'degraded' }, { status: 503 });
+}
+
 export async function authenticateCli(token: string, registerUser = true): Promise<
     { user: CliUser; response: null } | { user: null; response: Response }
 > {

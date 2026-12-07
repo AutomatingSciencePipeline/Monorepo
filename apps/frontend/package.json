@@ -12,9 +12,9 @@
 		"test:authorization": "node --test tests/authorization.test.cjs tests/ownership.test.cjs tests/artifact-access.test.cjs tests/stream-authorization.test.cjs tests/serverUtils.test.cjs tests/copy-flow.test.cjs",
 		"test:auth": "node --test tests/auth.test.mjs",
 		"test:google-auth": "node --test tests/google-auth.test.mjs",
-		"test:agent-audit": "node --test tests/agentAudit.test.mjs",
+		"test:agent-audit": "node --test tests/agentAudit.test.mjs app/api/cli/tests/auditHealth.test.cjs",
 		"test:cancel": "node --test tests/experimentCancel.test.mjs app/api/cli/tests/cancelExp.test.cjs",
-		"test:cli": "node --test app/api/cli/tests/token-auth.test.cjs app/api/cli/tests/routes.test.cjs app/api/cli/tests/integration.test.cjs app/api/cli/tests/cancelExp.test.cjs"
+		"test:cli": "node --test app/api/cli/tests/token-auth.test.cjs app/api/cli/tests/routes.test.cjs app/api/cli/tests/integration.test.cjs app/api/cli/tests/cancelExp.test.cjs app/api/cli/tests/auditHealth.test.cjs"
 	},
 	"dependencies": {
 		"@auth/mongodb-adapter": "^3.7.2",
