@@ -72,7 +72,7 @@ class AuditUnavailableError extends Error {}
 
 function fakeAgentAudit(options = {}) {
   const audits = [];
-  const module = {
+  const auditModule = {
     AuditUnavailableError,
     manualAgentAuditRequest: (user_id, action_type, agent_id) => ({
       user_id, action_type, agent_id, mode: 'manual', approved_by: 'user', session_id: null, template_experiment_id: null,
@@ -95,7 +95,7 @@ function fakeAgentAudit(options = {}) {
       return options.health ?? { healthy: true };
     },
   };
-  return { audits, module };
+  return { audits, module: auditModule };
 }
 
 module.exports = { loadSource, frontendRequire, frontendRoot, fakeAgentAudit, AuditUnavailableError };
