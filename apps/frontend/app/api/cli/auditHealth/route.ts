@@ -15,18 +15,20 @@ export async function POST(req: Request) {
         return invalidArguments();
     }
 
-    // A health check never creates an account.
-    const auth = await authenticateCli(body.token, false);
-    if (!auth.user) return auth.response;
-
+    // The check runs before authentication. In a MongoDB outage the token lookup would wait for the
+    // driver's timeout and then fail as auth_error, so the facade would never learn about the
+    // outage. Answering "unhealthy" without a verified token reveals only that the audit log is down.
     const health = await checkAuditHealth();
     if (!health.healthy) {
         console.error(`Agent audit log unhealthy: ${health.reason}`);
+        // success means the check ran; healthy is its answer. 503 lets monitoring see the state
+        // without parsing the body. Failure details stay in the server log.
+        return NextResponse.json({ success: true, healthy: false }, { status: 503 });
     }
-    // success means the check ran; healthy is its answer. 503 lets monitoring see the state without
-    // parsing the body. Failure details stay in the server log rather than being exposed to callers.
-    return NextResponse.json(
-        { success: true, healthy: health.healthy },
-        { status: health.healthy ? 200 : 503 },
-    );
+
+    // Registers a first-time user like the other CLI routes, so that a new user's first agent
+    // action is not refused here.
+    const auth = await authenticateCli(body.token);
+    if (!auth.user) return auth.response;
+    return NextResponse.json({ success: true, healthy: true });
 }

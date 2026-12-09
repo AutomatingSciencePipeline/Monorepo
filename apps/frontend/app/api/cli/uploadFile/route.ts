@@ -5,6 +5,7 @@ import { Readable } from 'stream';
 import fs from 'fs';
 import { NextResponse } from 'next/server';
 import { AuditUnavailableError, manualAgentAuditRequest, withAudit } from '../../../../lib/agentAudit';
+import { refuseUnauthenticated } from '../agentAuth';
 import { AGENT_FIELD, authenticateCli, degraded, isNonEmptyString, readAgentMarker } from '../request';
 
 export const runtime = 'nodejs';
@@ -94,7 +95,7 @@ export async function POST(req: Request) {
   }
 
   const auth = await authenticateCli(userToken);
-  if (!auth.user) return auth.response;
+  if (!auth.user) return refuseUnauthenticated(auth, agentId);
 
   try {
     const userId = String(auth.user._id);

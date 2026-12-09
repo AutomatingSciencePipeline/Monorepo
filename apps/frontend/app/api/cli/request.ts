@@ -45,9 +45,17 @@ export function degraded(): Response {
     return NextResponse.json({ success: false, error: 'degraded' }, { status: 503 });
 }
 
+/**
+ * A failed authentication. `unavailable` is true when the server could not finish checking the
+ * token (an exception or a 5xx from tokenBasedAuth, e.g. MongoDB or GitHub did not answer), as
+ * opposed to the token being rejected. The response is the same 401 either way.
+ */
+export type AuthFailure = { user: null; response: Response; unavailable: boolean };
+
 export async function authenticateCli(token: string, registerUser = true): Promise<
-    { user: CliUser; response: null } | { user: null; response: Response }
+    { user: CliUser; response: null } | AuthFailure
 > {
+    let unavailable = false;
     try {
         const response = await tokenBasedAuth(token, registerUser);
         if (response.ok) {
@@ -58,11 +66,14 @@ export async function authenticateCli(token: string, registerUser = true): Promi
                 return { user: user as CliUser, response: null };
             }
         }
+        unavailable = response.status >= 500;
     } catch {
         // Authentication must finish successfully before any experiment or file access.
+        unavailable = true;
     }
     return {
         user: null,
+        unavailable,
         response: NextResponse.json({
             success: false,
             error: 'auth_error',

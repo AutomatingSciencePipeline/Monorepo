@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadSource } = require('./helpers.cjs');
+const { loadSource, fakeAgentAudit } = require('./helpers.cjs');
 
 const OWNER = '507f1f77bcf86cd799439011';
 const EID = '507f1f77bcf86cd799439014';
@@ -27,9 +27,12 @@ function harness(options = {}) {
       return options.result ?? { ok: true, outcome: 'cancel_requested', status: 'CANCELLED' };
     },
   };
+  const audit = fakeAgentAudit({ health: options.health });
+  calls.audits = audit.audits;
   const route = loadSource('app/api/cli/cancelExp/route.ts', {
     '../../../../tokenAuth': auth,
     '../../../../lib/experimentCancel': service,
+    '../../../../lib/agentAudit': audit.module,
   });
   return { post: route.POST, calls };
 }
@@ -138,4 +141,19 @@ test('cancelExp: responses never echo the token', async () => {
     const { post } = harness(options);
     assert.doesNotMatch(await (await post(jsonRequest(VALID))).text(), /secret-token/);
   }
+});
+
+test('cancelExp: a marked cancel whose authentication fails in an outage returns 503 degraded', async () => {
+  const { post, calls } = harness({ authStatus: 500, health: { healthy: false, reason: 'no primary' } });
+  const response = await post(jsonRequest({ ...VALID, agent: 'glados-mcp' }));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { success: false, error: 'degraded' });
+  assert.equal(calls.cancel.length, 0);
+});
+
+test('cancelExp: an unmarked cancel whose authentication fails in an outage keeps 401', async () => {
+  const { post, calls } = harness({ authStatus: 500, health: { healthy: false, reason: 'no primary' } });
+  assert.equal((await post(jsonRequest(VALID))).status, 401);
+  assert.deepEqual(calls.audits, []);
+  assert.equal(calls.cancel.length, 0);
 });

@@ -1,5 +1,6 @@
 import { AuditUnavailableError, manualAgentAuditRequest, withAudit } from '../../../../lib/agentAudit';
 import { submitExperimentForUser } from '../../../../lib/experimentSubmission';
+import { refuseUnauthenticated } from '../agentAuth';
 import { AGENT_FIELD, authenticateCli, degraded, invalidArguments, isNonEmptyString, isObjectId, readAgentMarker } from '../request';
 import * as yaml from "js-yaml";
 import { NextResponse } from "next/server";
@@ -31,7 +32,7 @@ export async function POST(req: Request) {
 
   // An executable owner must already have an account from login or upload.
   const auth = await authenticateCli(userToken, false);
-  if (!auth.user) return auth.response;
+  if (!auth.user) return refuseUnauthenticated(auth, agentId);
 
   try {
     const user = auth.user;

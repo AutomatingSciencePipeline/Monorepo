@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuditUnavailableError, cancelExperimentFromCli } from '../../../../lib/experimentCancel';
 import type { CancelResult } from '../../../../lib/experimentCancel';
+import { refuseUnauthenticated } from '../agentAuth';
 import {
     AGENT_FIELD, authenticateCli, degraded, invalidArguments, isNonEmptyString, isObjectId, readAgentMarker, readJsonObject,
 } from '../request';
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest) {
     if (agentId === undefined) return invalidArguments();
 
     const auth = await authenticateCli(cancelReq.token);
-    if (!auth.user) return auth.response;
+    if (!auth.user) return refuseUnauthenticated(auth, agentId);
 
     try {
         return respond(eid, await cancelExperimentFromCli(eid, String(auth.user._id), agentId));

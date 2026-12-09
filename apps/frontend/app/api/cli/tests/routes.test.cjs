@@ -160,7 +160,7 @@ function harness(route, options = {}) {
       } };
     },
   };
-  const audit = fakeAgentAudit({ auditError: options.auditError });
+  const audit = fakeAgentAudit({ auditError: options.auditError, health: options.health });
   calls.audits = audit.audits;
   const loadedRoute = loadSource(`app/api/cli/${route}/route.ts`, {
     '../../../../tokenAuth': auth,
@@ -761,3 +761,45 @@ for (const [label, agent] of [['an unknown agent marker', 'other-agent'], ['an e
     assertNoDataAccess(calls);
   });
 }
+
+// In a MongoDB outage authentication fails before the audit write is attempted. A marked request
+// must still come back as degraded, but only when the audit log really is down.
+const SERVER_AUTH_FAILURE = { authStatus: 500, authBody: { error: 'Authentication failed' } };
+const AUDIT_DOWN = { healthy: false, reason: 'no primary' };
+
+for (const [route, marked] of [
+  ['submitExp', () => ({ request: multipartRequest({ agent: AGENT }) })],
+  ['uploadFile', () => ({ options: { uploadFields: uploadFields(AGENT) }, request: multipartRequest() })],
+]) {
+  test(`${route}: a marked request whose authentication fails in an outage returns 503 degraded`, async () => {
+    const { options, request } = marked();
+    const { post, calls } = harness(route, { ...options, ...SERVER_AUTH_FAILURE, health: AUDIT_DOWN });
+    const response = await post(request);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { success: false, error: 'degraded' });
+    assert.deepEqual(calls.audits, [{ health: true }]);
+    assertNoDataAccess(calls);
+  });
+
+  test(`${route}: a marked request whose authentication fails while the audit log is healthy keeps 401`, async () => {
+    const { options, request } = marked();
+    const { post, calls } = harness(route, { ...options, ...SERVER_AUTH_FAILURE });
+    const response = await post(request);
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).error, 'auth_error');
+    assertNoDataAccess(calls);
+  });
+
+  test(`${route}: a marked request with a rejected token gets 401 without a health check`, async () => {
+    const { options, request } = marked();
+    const { post, calls } = harness(route, { ...options, authStatus: 401, authBody: { response: 'Missing User' }, health: AUDIT_DOWN });
+    assert.equal((await post(request)).status, 401);
+    assert.deepEqual(calls.audits, []);
+  });
+}
+
+test('submitExp: an unmarked request whose authentication fails in an outage keeps 401 and checks nothing', async () => {
+  const { post, calls } = harness('submitExp', { ...SERVER_AUTH_FAILURE, health: AUDIT_DOWN });
+  assert.equal((await post(multipartRequest())).status, 401);
+  assert.deepEqual(calls.audits, []);
+});

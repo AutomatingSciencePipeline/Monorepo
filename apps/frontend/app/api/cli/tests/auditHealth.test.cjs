@@ -48,25 +48,34 @@ test('auditHealth: an unwritable audit log returns 503 unhealthy without the rea
   assert.equal(calls.errors.length, 1, 'the reason belongs in the server log');
 });
 
+// In a MongoDB outage authentication would wait for the driver and then fail as auth_error, so the
+// facade would never see the outage. The check therefore answers before authenticating.
+test('auditHealth: an unhealthy audit log is reported without waiting on authentication', async () => {
+  const { post, calls } = harness({ health: { healthy: false, reason: 'no primary' }, authStatus: 500 });
+  const response = await post(jsonRequest({ token: TOKEN }));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { success: true, healthy: false });
+  assert.deepEqual(calls.auth, []);
+});
+
 test('auditHealth: the agent marker is accepted and ignored, since the check changes no user data', async () => {
   const { post } = harness();
   assert.equal((await post(jsonRequest({ token: TOKEN, agent: 'glados-mcp' }))).status, 200);
 });
 
-test('auditHealth: authentication never registers a new account', async () => {
+test('auditHealth: a first-time user is registered, so their first agent action is not refused here', async () => {
   const { post, calls } = harness();
-  await post(jsonRequest({ token: TOKEN }));
-  assert.deepEqual(calls.auth, [{ token: TOKEN, registerUser: false }]);
+  assert.equal((await post(jsonRequest({ token: TOKEN }))).status, 200);
+  assert.deepEqual(calls.auth, [{ token: TOKEN, registerUser: true }]);
 });
 
-test('auditHealth: failed authentication returns 401 auth_error before the check runs', async () => {
-  const { post, audits } = harness({ authStatus: 401 });
+test('auditHealth: a rejected token gets 401 auth_error while the audit log is healthy', async () => {
+  const { post } = harness({ authStatus: 401 });
   const response = await post(jsonRequest({ token: TOKEN }));
   assert.equal(response.status, 401);
   const text = await response.text();
   assert.equal(JSON.parse(text).error, 'auth_error');
-  assert.doesNotMatch(text, /secret-token/);
-  assert.deepEqual(audits, []);
+  assert.doesNotMatch(text, /secret-token|healthy/);
 });
 
 for (const [label, body] of [
