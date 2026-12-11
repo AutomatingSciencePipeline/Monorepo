@@ -1,5 +1,6 @@
 """End to end: a real MCP client launches the facade over stdio, which calls a fake GLADOS server."""
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -17,7 +18,9 @@ FACADE_DIR = Path(__file__).resolve().parent.parent
 
 async def _run_session(base_url: str, token_file: Path, calls):
     env = get_default_environment()
-    env.update({"GLADOS_BASE_URL": base_url, "GLADOS_MCP_TOKEN_FILE": str(token_file)})
+    # GLADOS_MCP_HOME keeps the audit log of a test run out of the real ~/.glados
+    env.update({"GLADOS_BASE_URL": base_url, "GLADOS_MCP_TOKEN_FILE": str(token_file),
+                "GLADOS_MCP_HOME": str(token_file.parent)})
     params = StdioServerParameters(command=sys.executable, args=["-m", "glados_mcp", "serve"], env=env,
                                    cwd=str(FACADE_DIR))
     with open(os.devnull, "w", encoding="utf-8") as errlog:
@@ -59,6 +62,19 @@ class TestStdioEndToEnd(unittest.TestCase):
                                   "total_permutations": 100})
         self.assertEqual(missing, {"ok": False, "error": "NOT_FOUND"})
         self.assertEqual(invalid, {"ok": False, "error": "INVALID_ARGUMENT"})
+
+        # One audit line per call, including the refusal that never reached GLADOS
+        audit_text = (self.token_file.parent / "audit.log").read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in audit_text.splitlines()]
+        self.assertEqual([(line["tool"], line["result"], line["error_code"]) for line in lines], [
+            ("list_experiments", "ok", None),
+            ("get_experiment_status", "ok", None),
+            ("get_experiment_status", "error", "NOT_FOUND"),
+            ("get_experiment_status", "error", "INVALID_ARGUMENT"),
+        ])
+        # S-5: neither the token nor anything GLADOS returned is in the audit log
+        for leaked in (fake_glados.VALID_TOKEN, fake_glados.KNOWN_EXP_ID, "addNums sweep", "COMPLETED"):
+            self.assertNotIn(leaked, audit_text)
 
     def test_wrong_token_and_no_token(self):
         save_token("wrong-token", self.token_file)
