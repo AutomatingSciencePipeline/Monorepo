@@ -1,9 +1,11 @@
 """The only code that talks to GLADOS and the only place the token is attached (S-3, S-6)."""
 import http.client
 import json
+import secrets
 import ssl
 import urllib.error
 import urllib.request
+from typing import NamedTuple
 
 from .errors import AUTH_FAILED, INVALID_ARGUMENT, NOT_LOGGED_IN, UNAVAILABLE, UPSTREAM_ERROR, FacadeError
 
@@ -11,13 +13,30 @@ STATUS_ROUTE = "/api/cli/status"
 QUERY_ROUTE = "/api/cli/queryExp"
 ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE})
 
+# JSON routes name the credential `token`; the multipart routes (uploadFile, submitExp) name it `userToken`
+JSON_TOKEN_FIELD = "token"
+FORM_TOKEN_FIELD = "userToken"
+# Fixed marker sent with every state-changing request so the server can tell agent traffic apart (S-8)
+AGENT_FIELD = "agent"
+AGENT_MARKER = "glados-mcp"
+_RESERVED_FIELDS = frozenset({JSON_TOKEN_FIELD, FORM_TOKEN_FIELD, AGENT_FIELD})
+
 MAX_BODY_BYTES = 1_000_000
 DEFAULT_TIMEOUT_SECONDS = 10
 DEFAULT_MAX_RETRIES = 2
+# A state-changing call is sent once unless the tool asks for more: if the response is lost after
+# the server acted, a repeat could act a second time (for example create a duplicate experiment)
+MUTATING_MAX_RETRIES = 0
 
 
 class TransportError(Exception):
     """Network-level failure. Deliberately carries no message."""
+
+
+class UploadFile(NamedTuple):
+    """One file part of a multipart request."""
+    filename: str
+    content: bytes
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -33,12 +52,47 @@ _OPENER = urllib.request.build_opener(
 )
 
 
-def urllib_transport(url: str, payload: dict, timeout: float):
-    """POST JSON with verified TLS and no redirects or proxies. Returns (status, body bytes)."""
+def _quote_header_value(value: str) -> str:
+    # Same escaping browsers use for multipart names, so a file name cannot break out of the header
+    return value.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def encode_multipart(fields: dict, files: dict) -> tuple[bytes, str]:
+    """Encode text fields and UploadFile parts. Returns (body, Content-Type). File bytes are not changed (I-2)."""
+    text_parts = {name: str(value).encode("utf-8") for name, value in fields.items()}
+    contents = list(text_parts.values()) + [upload.content for upload in files.values()]
+    boundary = "glados-mcp-" + secrets.token_hex(16)
+    # A collision is practically impossible, but a boundary inside a part would corrupt the request
+    while any(boundary.encode("ascii") in content for content in contents):
+        boundary = "glados-mcp-" + secrets.token_hex(16)
+
+    delimiter = b"--" + boundary.encode("ascii") + b"\r\n"
+    chunks = []
+    for name, value in text_parts.items():
+        header = f'Content-Disposition: form-data; name="{_quote_header_value(name)}"\r\n\r\n'
+        chunks += [delimiter, header.encode("utf-8"), value, b"\r\n"]
+    for name, upload in files.items():
+        header = (f'Content-Disposition: form-data; name="{_quote_header_value(name)}"; '
+                  f'filename="{_quote_header_value(upload.filename)}"\r\n'
+                  "Content-Type: application/octet-stream\r\n\r\n")
+        chunks += [delimiter, header.encode("utf-8"), upload.content, b"\r\n"]
+    chunks.append(b"--" + boundary.encode("ascii") + b"--\r\n")
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def urllib_transport(url: str, payload: dict, timeout: float, files: dict | None = None):
+    """POST with verified TLS and no redirects or proxies. Returns (status, body bytes).
+
+    Sends JSON, or a multipart form when `files` is given.
+    """
+    if files is None:
+        data, content_type = json.dumps(payload).encode("utf-8"), "application/json"
+    else:
+        data, content_type = encode_multipart(payload, files)
     request = urllib.request.Request(
         url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        data=data,
+        headers={"Content-Type": content_type, "Accept": "application/json"},
         method="POST",
     )
     try:
@@ -60,43 +114,66 @@ class GladosClient:
         self._timeout = timeout
         self._max_retries = max_retries
 
-    def post(self, route: str, fields: dict) -> dict:
-        """Make exactly one logical call to `route` (I-1) and return the parsed JSON object."""
+    def request(self, route: str, fields: dict | None = None, *,  # pylint: disable=too-many-arguments
+                files: dict | None = None, mutating: bool = False,
+                max_retries: int | None = None, timeout: float | None = None) -> tuple[int, dict | None]:
+        """Make exactly one logical call to `route` (I-1). Returns (HTTP status, parsed JSON object or None).
+
+        The caller maps the status and the body's error code to a facade error code. Only 401 is
+        mapped here, because it means the same thing on every route. `files` (name -> UploadFile)
+        makes the request a multipart form. `mutating` adds the agent marker and turns retries off;
+        a mutating call that is safe to repeat can pass its own `max_retries`.
+        """
         if route not in ALLOWED_ROUTES:
+            raise FacadeError(INVALID_ARGUMENT)
+        # A file part with a reserved name would put a second credential or marker field on the wire
+        if files is not None and not _RESERVED_FIELDS.isdisjoint(files):
             raise FacadeError(INVALID_ARGUMENT)
         token = self._token_loader()
         if not token:
             raise FacadeError(NOT_LOGGED_IN)
 
-        payload = dict(fields)
-        payload["token"] = token
+        # The credential and the marker are set here and nowhere else, so a caller cannot override them
+        payload = {key: value for key, value in (fields or {}).items() if key not in _RESERVED_FIELDS}
+        payload[JSON_TOKEN_FIELD if files is None else FORM_TOKEN_FIELD] = token
+        if mutating:
+            payload[AGENT_FIELD] = AGENT_MARKER
         url = self._base_url + route
+        extra = {} if files is None else {"files": files}
+        if max_retries is None:
+            max_retries = MUTATING_MAX_RETRIES if mutating else self._max_retries
+        attempts = max_retries + 1
 
         # Retry only transport failures; an HTTP response of any status is final
-        for attempt in range(self._max_retries + 1):
+        for attempt in range(attempts):
             try:
-                status, body = self._transport(url, payload, self._timeout)
+                status, body = self._transport(url, payload, self._timeout if timeout is None else timeout, **extra)
                 break
             except TransportError:
-                if attempt == self._max_retries:
+                if attempt == attempts - 1:
                     raise FacadeError(UNAVAILABLE) from None
         # Fail closed if upstream ever echoes the credential back (S-3)
         if token.encode("utf-8") in body:
             raise FacadeError(UPSTREAM_ERROR)
-        return _parse_response(status, body)
+        if status == 401:
+            raise FacadeError(AUTH_FAILED)
+        return status, _parse_json_object(body)
+
+    def post(self, route: str, fields: dict) -> dict:
+        """Call a read route and return the parsed JSON object of a 200 response."""
+        status, parsed = self.request(route, fields)
+        if status == 403:
+            raise FacadeError(AUTH_FAILED)
+        if status == 400:
+            raise FacadeError(INVALID_ARGUMENT)
+        if status != 200 or parsed is None:
+            raise FacadeError(UPSTREAM_ERROR)
+        return parsed
 
 
-def _parse_response(status: int, body: bytes) -> dict:
-    if status in (401, 403):
-        raise FacadeError(AUTH_FAILED)
-    if status == 400:
-        raise FacadeError(INVALID_ARGUMENT)
-    if status != 200:
-        raise FacadeError(UPSTREAM_ERROR)
+def _parse_json_object(body: bytes) -> dict | None:
     try:
         parsed = json.loads(body)
     except (ValueError, UnicodeDecodeError):
-        raise FacadeError(UPSTREAM_ERROR) from None
-    if not isinstance(parsed, dict):
-        raise FacadeError(UPSTREAM_ERROR)
-    return parsed
+        return None
+    return parsed if isinstance(parsed, dict) else None
