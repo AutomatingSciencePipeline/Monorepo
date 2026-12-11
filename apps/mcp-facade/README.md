@@ -21,7 +21,9 @@ Agent ──MCP over stdio──> facade ──HTTPS + token──> GLADOS /api/
 
 Downloads are available to the owner and users explicitly listed on the experiment. Each fetch saves the original bytes under `~/.glados/handoff/<exp_id>/`. The agent receives only the experiment ID, artifact kind (`results`, `logs`, or `zip`), byte count and `ok`. A completed download replaces the previous copy; a failed download preserves it.
 
-Every result has `"ok": true|false`. On failure, `error` is one of `NOT_LOGGED_IN`, `AUTH_FAILED`, `NOT_FOUND`, `INVALID_ARGUMENT`, `TOO_LARGE`, `UPSTREAM_ERROR`, `UNAVAILABLE`. Upstream error text is never passed through.
+Files up to and including **50 MB** download immediately by default. For larger files the MCP client asks “This file exceeds 50 MB. Do you wish to proceed?” and identifies the experiment, artifact, and byte count. Choosing yes downloads the whole file. Declining or dismissing the prompt preserves any previous copy. Each large download needs its own approval.
+
+Every completed tool call returns `"ok": true|false`. Download failures use the fixed codes `NOT_LOGGED_IN`, `AUTH_FAILED`, `NOT_FOUND`, `INVALID_ARGUMENT`, `DOWNLOAD_CANCELLED`, `CONFIRMATION_REQUIRED`, `UPSTREAM_ERROR`, or `UNAVAILABLE`. If the host cannot show the confirmation form, the tool returns `CONFIRMATION_REQUIRED` with instructions to retry in a client that supports an interactive prompt. Upstream error text is never passed through.
 
 The three download tools also set the MCP `isError` flag to `true` on failure and `false` on success. Clients can read the same JSON payload from `structuredContent` or the text content block.
 
@@ -53,7 +55,7 @@ claude mcp add glados -e PYTHONPATH="$(pwd)" -- "$(pipenv --py)" -m glados_mcp s
 | `GLADOS_BASE_URL` | `https://glados.csse.rose-hulman.edu` | Must be `https`. Plain `http` is only allowed for `localhost`/`127.0.0.1`, for example a Tilt port-forward or `ssh -L 3000:localhost:3000 <dev-server>`. Production is only reachable on the Rose-Hulman network. |
 | `GLADOS_MCP_TOKEN_FILE` | `~/.glados/mcp_token` | Mainly for tests. |
 | `GLADOS_MCP_HOME` | `~/.glados` | Absolute directory containing local facade data, including `handoff/`. |
-| `GLADOS_MCP_MAX_DOWNLOAD_MB` | `10` | Per-file limit for all three fetch tools, in whole decimal MB (1 MB = 1,000,000 bytes). Set it in the MCP host environment and restart the facade to apply it. |
+| `GLADOS_MCP_DOWNLOAD_WARNING_MB` | `50` | Ask before downloading a file larger than this many decimal MB (1 MB = 1,000,000 bytes). Set it in the MCP host environment and restart the facade. The previous `GLADOS_MCP_MAX_DOWNLOAD_MB` setting is used as the warning threshold if the new setting is absent. |
 
 ## Security properties
 
@@ -63,7 +65,7 @@ These map to the invariants in the agentic plan, and each has tests in `tests/`.
 - **Bounded tool surface (S-4).** Only the tools above are registered. Each takes one validated string. File names and download routes are fixed by the facade.
 - **Response allowlist (I-3, S-1).** Only listed scalar fields are returned. Unknown fields (including `tags`) are dropped, never invented.
 - **Egress (S-6).** Requests go only to `GLADOS_BASE_URL` over verified TLS, with redirects and proxies disabled. `login` is a separate command that talks to GitHub, not part of the MCP server.
-- **Errors (5.4, 5.5).** Every failure becomes a fixed code. Metadata reads retry transport failures at most twice. A fetch makes one download request and can be invoked again after a failure.
+- **Errors (5.4, 5.5).** Every failure becomes a fixed code. Metadata reads retry transport failures at most twice. Each fetch round makes at most one download request. Clients using multi-round confirmation repeat the call after the prompt, and the facade checks access and file size again before saving an approved download.
 - **No network listener.** stdio only, so nothing else on the network can pose as the agent (plan §7).
 
 ### Known limitation

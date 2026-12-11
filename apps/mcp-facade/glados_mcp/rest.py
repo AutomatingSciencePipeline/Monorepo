@@ -130,7 +130,7 @@ class GladosClient:
         payload[token_field] = token
         return token, payload
 
-    def download(self, route: str, fields: dict, max_bytes: int,
+    def download(self, route: str, fields: dict, check_size: Callable[[int], None],
                  open_destination: Callable[[], AbstractContextManager[BinaryIO]]) -> int:
         """Download a raw artifact in one POST. The caller publishes the temporary file only on success."""
         if route not in _DOWNLOAD_TYPES:
@@ -152,7 +152,7 @@ class GladosClient:
             raise FacadeError(UNAVAILABLE) from None
 
         with response:
-            return copy_download(response, media_type, max_bytes, token.encode("utf-8"), open_destination)
+            return copy_download(response, media_type, check_size, token.encode("utf-8"), open_destination)
 
     def request(self, route: str, fields: dict | None = None, *,  # pylint: disable=too-many-arguments
                 files: dict | None = None, mutating: bool = False,

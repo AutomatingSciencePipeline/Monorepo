@@ -28,13 +28,14 @@ class DownloadTransportTests(unittest.TestCase):
     def setUp(self):
         self.client = GladosClient("https://glados.example", lambda: TOKEN)
         self.stream = io.BytesIO()
+        self.check_size = Mock()
         self.open_destination = Mock(return_value=nullcontext(self.stream))
         patcher = patch("glados_mcp.rest._OPENER.open")
         self.open_http = patcher.start()
         self.addCleanup(patcher.stop)
 
-    def download(self, route=RESULTS_ROUTE, limit=10_000_000):
-        return self.client.download(route, {"expID": EXP_ID}, limit, self.open_destination)
+    def download(self, route=RESULTS_ROUTE):
+        return self.client.download(route, {"expID": EXP_ID}, self.check_size, self.open_destination)
 
     def test_raw_bytes_and_request_contract(self):
         for route, media in [(RESULTS_ROUTE, "text/csv"), (LOGS_ROUTE, "text/plain"), (ZIP_ROUTE, "application/zip")]:
@@ -44,8 +45,10 @@ class DownloadTransportTests(unittest.TestCase):
                 self.stream.seek(0)
                 self.stream.truncate()
                 self.open_http.reset_mock()
+                self.check_size.reset_mock()
                 self.open_http.return_value = response(body, size=str(len(body)), media=media)
-                self.assertEqual(self.download(route, limit=len(body)), len(body))
+                self.assertEqual(self.download(route), len(body))
+                self.check_size.assert_called_once_with(len(body))
                 self.assertEqual(self.stream.getvalue(), body)
                 self.open_http.assert_called_once()
                 request = self.open_http.call_args.args[0]
@@ -63,18 +66,31 @@ class DownloadTransportTests(unittest.TestCase):
             self.download()
         self.assertEqual(raised.exception.code, errors.NOT_LOGGED_IN)
         self.open_http.assert_not_called()
+        self.check_size.assert_not_called()
         self.open_destination.assert_not_called()
 
-    def test_oversize_and_bad_headers_refused_before_body_or_destination(self):
-        for size, code in [("101", errors.TOO_LARGE), (None, errors.UPSTREAM_ERROR),
-                           ("-1", errors.UPSTREAM_ERROR), ("2, 2", errors.UPSTREAM_ERROR)]:
+    def test_size_check_can_refuse_before_reading_or_writing(self):
+        reply = response(size="50000001")
+        reply.read = Mock(side_effect=AssertionError("body was read"))
+        self.open_http.return_value = reply
+        self.check_size.side_effect = errors.FacadeError(errors.NOT_ALLOWED)
+        with self.assertRaises(errors.FacadeError) as raised:
+            self.download()
+        self.assertEqual(raised.exception.code, errors.NOT_ALLOWED)
+        self.check_size.assert_called_once_with(50_000_001)
+        self.open_destination.assert_not_called()
+        self.assertTrue(reply.closed)
+
+    def test_bad_lengths_refused_before_size_check_or_destination(self):
+        for size in [None, "-1", "2, 2", "9" * 10_000]:
             with self.subTest(size=size):
                 reply = response(size=size)
                 reply.read = Mock(side_effect=AssertionError("body was read"))
                 self.open_http.return_value = reply
                 with self.assertRaises(errors.FacadeError) as raised:
-                    self.download(limit=100)
-                self.assertEqual(raised.exception.code, code)
+                    self.download()
+                self.assertEqual(raised.exception.code, errors.UPSTREAM_ERROR)
+                self.check_size.assert_not_called()
                 self.open_destination.assert_not_called()
 
     def test_unexpected_encoding_ambiguous_length_and_wrong_media_are_refused(self):
@@ -90,6 +106,7 @@ class DownloadTransportTests(unittest.TestCase):
                 with self.assertRaises(errors.FacadeError) as raised:
                     self.download()
                 self.assertEqual(raised.exception.code, errors.UPSTREAM_ERROR)
+                self.check_size.assert_not_called()
                 self.open_destination.assert_not_called()
 
     def test_credential_split_across_reads_is_refused(self):
@@ -101,14 +118,12 @@ class DownloadTransportTests(unittest.TestCase):
         self.assertNotIn(TOKEN.encode(), self.stream.getvalue())
 
     def test_short_and_excess_bodies(self):
-        for body, size, limit, code in [(b"abc", "4", 7, errors.UPSTREAM_ERROR),
-                                        (b"abcdef", "4", 7, errors.UPSTREAM_ERROR),
-                                        (b"abcdefgh", "4", 7, errors.TOO_LARGE)]:
+        for body in [b"abc", b"abcdef"]:
             with self.subTest(body=body):
-                self.open_http.return_value = response(body, size=size)
+                self.open_http.return_value = response(body, size="4")
                 with self.assertRaises(errors.FacadeError) as raised:
-                    self.download(limit=limit)
-                self.assertEqual(raised.exception.code, code)
+                    self.download()
+                self.assertEqual(raised.exception.code, errors.UPSTREAM_ERROR)
 
     def test_status_precedes_error_body(self):
         for status, code in [(302, errors.UPSTREAM_ERROR), (401, errors.AUTH_FAILED), (404, errors.NOT_FOUND),
@@ -119,6 +134,7 @@ class DownloadTransportTests(unittest.TestCase):
                 with self.assertRaises(errors.FacadeError) as raised:
                     self.download()
                 self.assertEqual(raised.exception.code, code)
+                self.check_size.assert_not_called()
                 self.open_destination.assert_not_called()
 
     def test_transport_failures_use_fixed_code_without_retrying(self):

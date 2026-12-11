@@ -1,5 +1,6 @@
 """Save experiment downloads to the user's private handoff directory."""
 import tempfile
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -15,7 +16,7 @@ _ARTIFACTS = {
 }
 
 
-def fetch(client, exp_id, route, *, home: Path, max_bytes: int) -> dict:
+def fetch(client, exp_id, route, *, home: Path, check_size: Callable[[int], None]) -> dict:
     """Return only the experiment id, artifact kind and saved byte count on success."""
     if not isinstance(exp_id, str) or not EXP_ID_PATTERN.fullmatch(exp_id):
         return error_result(INVALID_ARGUMENT)
@@ -38,7 +39,7 @@ def fetch(client, exp_id, route, *, home: Path, max_bytes: int) -> dict:
                     cleanup.callback(staged.unlink, missing_ok=True)
                     yield output
 
-            size = client.download(route, {"expID": exp_id}, max_bytes, open_destination)
+            size = client.download(route, {"expID": exp_id}, check_size, open_destination)
             staged.replace(directory / filename)
     except FacadeError as err:
         return error_result(err.code)

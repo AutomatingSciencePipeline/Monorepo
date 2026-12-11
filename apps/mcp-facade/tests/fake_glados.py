@@ -129,7 +129,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
-            # An oversize client may close as soon as it has read the headers.
+            # A client waiting on confirmation can close after reading the headers.
             pass
 
     def log_message(self, format, *args):  # pylint: disable=redefined-builtin

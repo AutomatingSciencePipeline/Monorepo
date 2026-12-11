@@ -20,9 +20,10 @@ class TestHandoff(unittest.TestCase):
         self.home = Path(temp.name).resolve()
         self.directory = self.home / "handoff" / EXP_ID
         self.client = Mock()
+        self.check_size = Mock()
 
     def fetch(self, exp_id=EXP_ID):
-        return fetch(self.client, exp_id, RESULTS_ROUTE, home=self.home, max_bytes=100)
+        return fetch(self.client, exp_id, RESULTS_ROUTE, home=self.home, check_size=self.check_size)
 
     def test_invalid_id_stops_before_disk_or_network(self):
         for exp_id in (None, "1234", "../released", EXP_ID.upper()):
@@ -39,7 +40,7 @@ class TestHandoff(unittest.TestCase):
         except (NotImplementedError, OSError) as exc:
             self.skipTest(f"Directory symlinks unavailable: {exc}")
 
-        def write_artifact(_route, _fields, _limit, destination):
+        def write_artifact(_route, _fields, _check_size, destination):
             with destination() as output:
                 return output.write(b"private")
 
@@ -52,7 +53,7 @@ class TestHandoff(unittest.TestCase):
         previous = self.directory / "results.csv"
         previous.write_bytes(b"completed")
 
-        def stage_then_fail(_route, _fields, _limit, destination):
+        def stage_then_fail(_route, _fields, _check_size, destination):
             with destination() as output:
                 output.write(b"unfinished")
             raise FacadeError(UPSTREAM_ERROR)
@@ -62,7 +63,7 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(previous.read_bytes(), b"completed")
         self.assertEqual(list(self.directory.iterdir()), [previous])
 
-        def disk_full(_route, _fields, _limit, destination):
+        def disk_full(_route, _fields, _check_size, destination):
             with destination() as output:
                 output.write(b"partial")
                 with patch.object(output, "write", side_effect=OSError("disk full")):
@@ -73,7 +74,7 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(previous.read_bytes(), b"completed")
         self.assertEqual(list(self.directory.iterdir()), [previous])
 
-        def stage(_route, _fields, _limit, destination):
+        def stage(_route, _fields, _check_size, destination):
             with destination() as output:
                 return output.write(b"complete")
 
@@ -87,7 +88,7 @@ class TestHandoff(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX permissions only")
     def test_new_handoff_and_artifact_are_private(self):
-        def stage(_route, _fields, _limit, destination):
+        def stage(_route, _fields, _check_size, destination):
             with destination() as output:
                 return output.write(b"saved")
 
