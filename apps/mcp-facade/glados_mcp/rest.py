@@ -5,13 +5,20 @@ import secrets
 import ssl
 import urllib.error
 import urllib.request
-from typing import NamedTuple
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from typing import BinaryIO, NamedTuple
 
-from .errors import AUTH_FAILED, INVALID_ARGUMENT, NOT_LOGGED_IN, UNAVAILABLE, UPSTREAM_ERROR, FacadeError
+from .download_stream import copy_download
+from .errors import AUTH_FAILED, INVALID_ARGUMENT, NOT_FOUND, NOT_LOGGED_IN, UNAVAILABLE, UPSTREAM_ERROR, FacadeError
 
 STATUS_ROUTE = "/api/cli/status"
 QUERY_ROUTE = "/api/cli/queryExp"
-ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE})
+RESULTS_ROUTE = "/api/cli/downloadResult"
+LOGS_ROUTE = "/api/cli/downloadLogs"
+ZIP_ROUTE = "/api/cli/downloadZip"
+_DOWNLOAD_TYPES = {RESULTS_ROUTE: "text/csv", LOGS_ROUTE: "text/plain", ZIP_ROUTE: "application/zip"}
+ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE, *_DOWNLOAD_TYPES})
 
 # JSON routes name the credential `token`; the multipart routes (uploadFile, submitExp) name it `userToken`
 JSON_TOKEN_FIELD = "token"
@@ -114,6 +121,39 @@ class GladosClient:
         self._timeout = timeout
         self._max_retries = max_retries
 
+    def _authenticated_fields(self, fields, token_field):
+        token = self._token_loader()
+        if not token:
+            raise FacadeError(NOT_LOGGED_IN)
+        # A caller cannot override credentials or the agent marker.
+        payload = {key: value for key, value in (fields or {}).items() if key not in _RESERVED_FIELDS}
+        payload[token_field] = token
+        return token, payload
+
+    def download(self, route: str, fields: dict, check_size: Callable[[int], None],
+                 open_destination: Callable[[], AbstractContextManager[BinaryIO]]) -> int:
+        """Download a raw artifact in one POST. The caller publishes the temporary file only on success."""
+        if route not in _DOWNLOAD_TYPES:
+            raise FacadeError(INVALID_ARGUMENT)
+        token, payload = self._authenticated_fields(fields, JSON_TOKEN_FIELD)
+        media_type = _DOWNLOAD_TYPES[route]
+        request = urllib.request.Request(
+            self._base_url + route, method="POST", data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": media_type, "Accept-Encoding": "identity"},
+        )
+        try:
+            response = _OPENER.open(request, timeout=self._timeout)
+        except urllib.error.HTTPError as err:
+            # Error bodies can contain upstream details. Only the HTTP status crosses this boundary.
+            with err:
+                code = {401: AUTH_FAILED, 404: NOT_FOUND}.get(err.code, UPSTREAM_ERROR)
+                raise FacadeError(code) from None
+        except (OSError, http.client.HTTPException):
+            raise FacadeError(UNAVAILABLE) from None
+
+        with response:
+            return copy_download(response, media_type, check_size, token.encode("utf-8"), open_destination)
+
     def request(self, route: str, fields: dict | None = None, *,  # pylint: disable=too-many-arguments
                 files: dict | None = None, mutating: bool = False,
                 max_retries: int | None = None, timeout: float | None = None) -> tuple[int, dict | None]:
@@ -124,18 +164,12 @@ class GladosClient:
         makes the request a multipart form. `mutating` adds the agent marker and turns retries off;
         a mutating call that is safe to repeat can pass its own `max_retries`.
         """
-        if route not in ALLOWED_ROUTES:
+        if route not in ALLOWED_ROUTES or route in _DOWNLOAD_TYPES:
             raise FacadeError(INVALID_ARGUMENT)
         # A file part with a reserved name would put a second credential or marker field on the wire
         if files is not None and not _RESERVED_FIELDS.isdisjoint(files):
             raise FacadeError(INVALID_ARGUMENT)
-        token = self._token_loader()
-        if not token:
-            raise FacadeError(NOT_LOGGED_IN)
-
-        # The credential and the marker are set here and nowhere else, so a caller cannot override them
-        payload = {key: value for key, value in (fields or {}).items() if key not in _RESERVED_FIELDS}
-        payload[JSON_TOKEN_FIELD if files is None else FORM_TOKEN_FIELD] = token
+        token, payload = self._authenticated_fields(fields, JSON_TOKEN_FIELD if files is None else FORM_TOKEN_FIELD)
         if mutating:
             payload[AGENT_FIELD] = AGENT_MARKER
         url = self._base_url + route

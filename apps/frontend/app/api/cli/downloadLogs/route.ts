@@ -71,14 +71,13 @@ export async function POST(req: NextRequest) {
             downloadStream.on('error', (err) => reject(err));
         });
 
-        if (contents.length === 0) {
-            return new NextResponse(`Experiment Log '${expID}' was empty.`, { status: 200 });
-        }
-
-        return new NextResponse(contents, {
+        const body = contents || `Experiment Log '${expID}' was empty.`;
+        return new NextResponse(body, {
             status: 200,
             headers: {
                 'Content-Type': 'text/plain; charset=utf-8',
+                'Content-Length': Buffer.byteLength(body, 'utf8').toString(),
+                'Cache-Control': 'no-store, no-transform',
             },
         });
 

@@ -8,14 +8,23 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from typing import NamedTuple
+from zipfile import ZipFile, ZipInfo
 
 VALID_TOKEN = "fake-valid-token"
+SHARED_TOKEN = "fake-shared-token"
+UNSHARED_TOKEN = "fake-unshared-token"
 KNOWN_EXP_ID = "0123456789abcdef01234567"
 UPLOAD_ROUTE = "/api/cli/uploadFile"
 UPLOADED_FILE_ID = "fedcba9876543210fedcba98"
 # These routes read a JSON body, so the real server cannot serve them a multipart form
-_JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp"})
+DOWNLOAD_TYPES = {
+    "/api/cli/downloadResult": "text/csv; charset=utf-8",
+    "/api/cli/downloadLogs": "text/plain; charset=utf-8",
+    "/api/cli/downloadZip": "application/zip",
+}
+_JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp", *DOWNLOAD_TYPES})
 
 EXPERIMENT = {
     "id": KNOWN_EXP_ID,
@@ -76,6 +85,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
         elif is_multipart and self.path in _JSON_ROUTES:
             self._send(400, {"error": "Other"})
+        elif self.path in DOWNLOAD_TYPES:
+            self._download(token, fields.get("expID"))
         elif token != VALID_TOKEN:
             self._send(401, {"error": "unauthorized"})
         elif self.path == UPLOAD_ROUTE:
@@ -96,21 +107,51 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "no route"})
 
+    def _download(self, token, exp_id):
+        if token not in (VALID_TOKEN, SHARED_TOKEN, UNSHARED_TOKEN):
+            self._send(401, {"success": False, "error": "auth_error"})
+        elif exp_id != KNOWN_EXP_ID or token == UNSHARED_TOKEN:
+            if self.path == "/api/cli/downloadLogs":
+                self._send(404, {"response": "not_found"})
+            else:
+                self._send_bytes(404, b"not_found", "text/plain")
+        else:
+            self._send_bytes(200, self.server.downloads[self.path], DOWNLOAD_TYPES[self.path])
+
     def _send(self, status, payload):
-        data = json.dumps(payload).encode()
+        self._send_bytes(status, json.dumps(payload).encode(), "application/json")
+
+    def _send_bytes(self, status, data, content_type):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # A client waiting on confirmation can close after reading the headers.
+            pass
 
     def log_message(self, format, *args):  # pylint: disable=redefined-builtin
         pass
+
+
+def result_archive(contents):
+    """Build a deterministic, uncompressed ZIP containing a single trial output."""
+    archive = BytesIO()
+    with ZipFile(archive, "w") as output:
+        output.writestr(ZipInfo("trial.txt"), contents)
+    return archive.getvalue()
 
 
 def start():
     """Start the server on a free localhost port. Returns (server, base_url)."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     server.requests = []
+    server.downloads = {
+        "/api/cli/downloadResult": "trial,\u6e2c\u5b9a\r\n1,PRIVATE-CSV-CONTENT\r\n".encode(),
+        "/api/cli/downloadLogs": "PRIVATE-LOG-CONTENT\r\n\u0394\n".encode(),
+        "/api/cli/downloadZip": result_archive(b"PRIVATE-ZIP-CONTENT\r\n"),
+    }
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"

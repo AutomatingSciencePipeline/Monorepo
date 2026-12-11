@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_BASE_URL = "https://glados.csse.rose-hulman.edu"
+DEFAULT_DOWNLOAD_WARNING_MB = 50
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -44,3 +45,20 @@ def get_token_path(env=None) -> Path:
     if override:
         return Path(override)
     return get_home_dir(env) / "mcp_token"
+
+
+def get_download_warning_bytes(env=None) -> int:
+    """Return the size above which a download needs confirmation, in decimal bytes."""
+    env = os.environ if env is None else env
+    key = "GLADOS_MCP_DOWNLOAD_WARNING_MB"
+    if key not in env and "GLADOS_MCP_MAX_DOWNLOAD_MB" in env:
+        key = "GLADOS_MCP_MAX_DOWNLOAD_MB"
+    raw = env.get(key, str(DEFAULT_DOWNLOAD_WARNING_MB)).strip()
+    if raw.isascii() and raw.isdecimal():
+        try:
+            megabytes = int(raw)
+            if megabytes > 0:
+                return megabytes * 1_000_000
+        except ValueError:
+            pass
+    raise ConfigError(f"{key} must be a positive whole number of MB")
