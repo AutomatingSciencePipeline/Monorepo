@@ -12,10 +12,13 @@ from typing import NamedTuple
 
 VALID_TOKEN = "fake-valid-token"
 KNOWN_EXP_ID = "0123456789abcdef01234567"
+# A running experiment the user owns, and a running one that is only shared with the user
+RUNNING_EXP_ID = "aaaaaaaaaaaaaaaaaaaaaaaa"
+SHARED_EXP_ID = "bbbbbbbbbbbbbbbbbbbbbbbb"
 UPLOAD_ROUTE = "/api/cli/uploadFile"
 UPLOADED_FILE_ID = "fedcba9876543210fedcba98"
 # These routes read a JSON body, so the real server cannot serve them a multipart form
-_JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp"})
+_JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp", "/api/cli/cancelExp"})
 
 EXPERIMENT = {
     "id": KNOWN_EXP_ID,
@@ -28,6 +31,7 @@ EXPERIMENT = {
     "secret_field": "should never reach the agent",
 }
 
+_OBJECT_ID = re.compile(r"[0-9a-f]{24}")
 _BOUNDARY = re.compile(r'boundary="?([^";]+)"?')
 _PART_NAME = re.compile(rb'[; ]name="([^"]*)"')
 _PART_FILENAME = re.compile(rb'filename="([^"]*)"')
@@ -88,13 +92,40 @@ class _Handler(BaseHTTPRequestHandler):
             if fields.get("eid") == KNOWN_EXP_ID:
                 self._send(200, {"success": True, "status": "COMPLETED", "current_permutation": 100,
                                  "total_permutations": 100, "secret_field": "leak"})
+            elif fields.get("eid") == RUNNING_EXP_ID:
+                status = "CANCELLED" if RUNNING_EXP_ID in self.server.cancelled else "RUNNING"
+                self._send(200, {"success": True, "status": status, "current_permutation": 3,
+                                 "total_permutations": 100})
             else:
                 self._send(200, {"success": False, "error": "not_found"})
         elif self.path == "/api/cli/queryExp":
             matches = [EXPERIMENT] if fields.get("exp_title") in ("*", EXPERIMENT["name"]) else []
             self._send(200, {"success": True, "matches": matches})
+        elif self.path == "/api/cli/cancelExp":
+            self._cancel(fields.get("eid"))
         else:
             self._send(404, {"error": "no route"})
+
+    def _cancel(self, eid):
+        if not isinstance(eid, str) or not _OBJECT_ID.fullmatch(eid):
+            self._send(400, {"error": "Other"})
+        elif not self.server.audit_healthy:
+            # Fail closed: without an audit record nothing is cancelled
+            self._send(503, {"success": False, "error": "degraded"})
+        elif eid == SHARED_EXP_ID:
+            self._send(403, {"success": False, "error": "forbidden"})
+        elif eid == KNOWN_EXP_ID:
+            self._send(409, {"success": False, "error": "not_cancellable", "status": "COMPLETED"})
+        elif eid != RUNNING_EXP_ID:
+            # Also the answer for an experiment that belongs to someone else
+            self._send(404, {"success": False, "error": "not_found"})
+        elif eid in self.server.cancelled:
+            self._send(200, {"success": True, "eid": eid, "outcome": "already_cancelled", "status": "CANCELLED",
+                             "job_termination_confirmed": False})
+        else:
+            self.server.cancelled.add(eid)
+            self._send(202, {"success": True, "eid": eid, "outcome": "cancel_requested", "status": "CANCELLED",
+                             "job_termination_confirmed": False})
 
     def _send(self, status, payload):
         data = json.dumps(payload).encode()
@@ -112,5 +143,8 @@ def start():
     """Start the server on a free localhost port. Returns (server, base_url)."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     server.requests = []
+    server.cancelled = set()
+    # Set to False to make state-changing routes answer 503 "degraded"
+    server.audit_healthy = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
