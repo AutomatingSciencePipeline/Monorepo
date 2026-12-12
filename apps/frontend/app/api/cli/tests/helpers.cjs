@@ -65,4 +65,37 @@ function loadSource(relativePath, mocks = {}, globals = {}) {
   }
 }
 
-module.exports = { loadSource, frontendRequire, frontendRoot };
+// Stand-in for lib/agentAudit in route tests. It follows withAudit's contract (the pending record is
+// written before the action runs; if that write fails the action never runs) and records each
+// audited call in `audits`. The real implementation is covered by tests/agentAudit.test.mjs.
+class AuditUnavailableError extends Error {}
+
+function fakeAgentAudit(options = {}) {
+  const audits = [];
+  const auditModule = {
+    AuditUnavailableError,
+    manualAgentAuditRequest: (user_id, action_type, agent_id) => ({
+      user_id, action_type, agent_id, mode: 'manual', approved_by: 'user', session_id: null, template_experiment_id: null,
+    }),
+    withAudit: async (request, action, auditOptions = {}) => {
+      const entry = { request, outcome: null };
+      audits.push(entry);
+      if (options.auditError) throw new AuditUnavailableError('Audit log is unavailable; action refused');
+      try {
+        const result = await action();
+        entry.outcome = auditOptions.isFailure?.(result) ? 'failure' : 'success';
+        return result;
+      } catch (error) {
+        entry.outcome = 'failure';
+        throw error;
+      }
+    },
+    checkAuditHealth: async () => {
+      audits.push({ health: true });
+      return options.health ?? { healthy: true };
+    },
+  };
+  return { audits, module: auditModule };
+}
+
+module.exports = { loadSource, frontendRequire, frontendRoot, fakeAgentAudit, AuditUnavailableError };

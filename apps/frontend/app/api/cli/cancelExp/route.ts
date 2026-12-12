@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuditUnavailableError, cancelExperimentFromCli } from '../../../../lib/experimentCancel';
 import type { CancelResult } from '../../../../lib/experimentCancel';
-import { authenticateCli, invalidArguments, isNonEmptyString, isObjectId, readJsonObject } from '../request';
+import { refuseUnauthenticated } from '../agentAuth';
+import {
+    AGENT_FIELD, authenticateCli, degraded, invalidArguments, isNonEmptyString, isObjectId, readAgentMarker, readJsonObject,
+} from '../request';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,16 +42,18 @@ export async function POST(req: NextRequest) {
         return invalidArguments();
     }
     const eid = cancelReq.eid;
+    const agentId = readAgentMarker(cancelReq[AGENT_FIELD]);
+    if (agentId === undefined) return invalidArguments();
 
     const auth = await authenticateCli(cancelReq.token);
-    if (!auth.user) return auth.response;
+    if (!auth.user) return refuseUnauthenticated(auth, agentId);
 
     try {
-        return respond(eid, await cancelExperimentFromCli(eid, String(auth.user._id)));
+        return respond(eid, await cancelExperimentFromCli(eid, String(auth.user._id), agentId));
     } catch (error) {
         if (error instanceof AuditUnavailableError) {
             // Fail closed: the audit record could not be written, so nothing was cancelled.
-            return NextResponse.json({ success: false, error: 'degraded' }, { status: 503 });
+            return degraded();
         }
         return NextResponse.json({ success: false, error: 'Other' }, { status: 500 });
     }

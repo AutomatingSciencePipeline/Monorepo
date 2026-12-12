@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
-const { loadSource, frontendRequire } = require('./helpers.cjs');
+const { loadSource, frontendRequire, fakeAgentAudit } = require('./helpers.cjs');
 
 const mongodb = frontendRequire('mongodb');
 const OWNER = '507f1f77bcf86cd799439011';
@@ -65,6 +65,7 @@ function validBody(route) {
 function multipartRequest(options = {}) {
   const form = new FormData();
   if (options.token !== null) form.set('userToken', options.token ?? 'valid-token');
+  for (const value of [options.agent ?? []].flat()) form.append('agent', value);
   if (options.file !== null) {
     form.set('file', new Blob([options.yaml ?? 'name: CLI experiment\n']), 'experiment.yaml');
   }
@@ -159,8 +160,11 @@ function harness(route, options = {}) {
       } };
     },
   };
+  const audit = fakeAgentAudit({ auditError: options.auditError, health: options.health });
+  calls.audits = audit.audits;
   const loadedRoute = loadSource(`app/api/cli/${route}/route.ts`, {
     '../../../../tokenAuth': auth,
+    '../../../../lib/agentAudit': audit.module,
     '../../../../lib/mongodb': {
       __esModule: true, default: Promise.resolve(client),
       DB_NAME: 'test-db', COLLECTION_EXPERIMENTS: 'experiments',
@@ -660,3 +664,142 @@ for (const route of ROUTES.filter((route) => route !== 'tokenAuth')) {
     assert.equal(calls.errors.length, 0, 'raw data errors must not be logged by the route');
   });
 }
+
+// S-8: requests carrying the agent marker are written to agent_audit before they act, and refused
+// with 503 degraded if that write fails. Unmarked CLI requests are not audited.
+const AGENT = 'glados-mcp';
+const AUDIT_FIELDS = { user_id: OWNER, agent_id: AGENT, mode: 'manual', approved_by: 'user', session_id: null, template_experiment_id: null };
+
+function uploadFields(agent) {
+  return agent === undefined ? { userToken: ['valid-token'] } : { userToken: ['valid-token'], agent: [agent].flat() };
+}
+
+test('submitExp: an unmarked submission is not audited', async () => {
+  const { post, calls } = harness('submitExp');
+  assert.equal((await post(multipartRequest())).status, 200);
+  assert.equal(calls.submissions.length, 1);
+  assert.deepEqual(calls.audits, []);
+});
+
+test('submitExp: a marked submission is audited before the experiment is created', async () => {
+  const { post, calls } = harness('submitExp');
+  const response = await post(multipartRequest({ agent: AGENT }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).expId, EID);
+  assert.equal(calls.submissions.length, 1);
+  assert.deepEqual(calls.audits, [{ request: { ...AUDIT_FIELDS, action_type: 'submit_experiment' }, outcome: 'success' }]);
+});
+
+test('submitExp: audit unavailable returns 503 degraded and creates no experiment', async () => {
+  const { post, calls } = harness('submitExp', { auditError: true });
+  const response = await post(multipartRequest({ agent: AGENT }));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { success: false, error: 'degraded' });
+  assert.equal(calls.submissions.length, 0);
+  assert.equal(calls.queries.length, 0, 'a refused submission must not read the executable either');
+  assert.equal(calls.audits.length, 1);
+});
+
+test('submitExp: a marked submission of a missing executable is audited as a failure', async () => {
+  const { post, calls } = harness('submitExp', { submissionFiles: [] });
+  assert.equal((await post(multipartRequest({ agent: AGENT }))).status, 404);
+  assert.equal(calls.audits[0].outcome, 'failure');
+  assert.equal(calls.submissions.length, 0);
+});
+
+test('uploadFile: an unmarked upload is not audited', async () => {
+  const { post, calls } = harness('uploadFile');
+  assert.equal((await post(multipartRequest())).status, 200);
+  assert.equal(calls.writes.length, 1);
+  assert.deepEqual(calls.audits, []);
+});
+
+test('uploadFile: a marked upload is audited before the file is stored', async () => {
+  const { post, calls } = harness('uploadFile', { uploadFields: uploadFields(AGENT) });
+  const response = await post(multipartRequest());
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).reuse, false);
+  assert.equal(calls.writes.length, 1);
+  assert.deepEqual(calls.audits, [{ request: { ...AUDIT_FIELDS, action_type: 'upload_file' }, outcome: 'success' }]);
+});
+
+test('uploadFile: a marked upload that reuses an existing file is audited too', async () => {
+  const { post, calls } = harness('uploadFile', {
+    uploadFields: uploadFields(AGENT),
+    reusedFiles: [{ _id: new mongodb.ObjectId(FILE_ID), filename: 'program.py' }],
+  });
+  const response = await post(multipartRequest());
+  assert.equal((await response.json()).reuse, true);
+  assert.equal(calls.audits.length, 1);
+  assert.equal(calls.audits[0].request.action_type, 'upload_file');
+});
+
+test('uploadFile: audit unavailable returns 503 degraded and stores nothing', async () => {
+  const { post, calls } = harness('uploadFile', { uploadFields: uploadFields(AGENT), auditError: true });
+  const response = await post(multipartRequest());
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { success: false, error: 'degraded' });
+  assert.equal(calls.writes.length, 0);
+  assert.equal(calls.files.length, 0, 'a refused upload must not look for an existing file either');
+  assert.equal(calls.reads.length, 0);
+});
+
+for (const [label, agent] of [['an unknown agent marker', 'other-agent'], ['an empty agent marker', ''], ['a repeated agent marker', [AGENT, AGENT]]]) {
+  test(`submitExp: ${label} returns 400 before authentication`, async () => {
+    const { post, calls } = harness('submitExp');
+    assert.equal((await post(multipartRequest({ agent }))).status, 400);
+    assert.equal(calls.auth.length, 0);
+    assert.deepEqual(calls.audits, []);
+    assertNoDataAccess(calls);
+  });
+
+  test(`uploadFile: ${label} returns 400 before authentication`, async () => {
+    const { post, calls } = harness('uploadFile', { uploadFields: uploadFields(agent) });
+    assert.equal((await post(multipartRequest())).status, 400);
+    assert.equal(calls.auth.length, 0);
+    assert.deepEqual(calls.audits, []);
+    assertNoDataAccess(calls);
+  });
+}
+
+// In a MongoDB outage authentication fails before the audit write is attempted. A marked request
+// must still come back as degraded, but only when the audit log really is down.
+const SERVER_AUTH_FAILURE = { authStatus: 500, authBody: { error: 'Authentication failed' } };
+const AUDIT_DOWN = { healthy: false, reason: 'no primary' };
+
+for (const [route, marked] of [
+  ['submitExp', () => ({ request: multipartRequest({ agent: AGENT }) })],
+  ['uploadFile', () => ({ options: { uploadFields: uploadFields(AGENT) }, request: multipartRequest() })],
+]) {
+  test(`${route}: a marked request whose authentication fails in an outage returns 503 degraded`, async () => {
+    const { options, request } = marked();
+    const { post, calls } = harness(route, { ...options, ...SERVER_AUTH_FAILURE, health: AUDIT_DOWN });
+    const response = await post(request);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { success: false, error: 'degraded' });
+    assert.deepEqual(calls.audits, [{ health: true }]);
+    assertNoDataAccess(calls);
+  });
+
+  test(`${route}: a marked request whose authentication fails while the audit log is healthy keeps 401`, async () => {
+    const { options, request } = marked();
+    const { post, calls } = harness(route, { ...options, ...SERVER_AUTH_FAILURE });
+    const response = await post(request);
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).error, 'auth_error');
+    assertNoDataAccess(calls);
+  });
+
+  test(`${route}: a marked request with a rejected token gets 401 without a health check`, async () => {
+    const { options, request } = marked();
+    const { post, calls } = harness(route, { ...options, authStatus: 401, authBody: { response: 'Missing User' }, health: AUDIT_DOWN });
+    assert.equal((await post(request)).status, 401);
+    assert.deepEqual(calls.audits, []);
+  });
+}
+
+test('submitExp: an unmarked request whose authentication fails in an outage keeps 401 and checks nothing', async () => {
+  const { post, calls } = harness('submitExp', { ...SERVER_AUTH_FAILURE, health: AUDIT_DOWN });
+  assert.equal((await post(multipartRequest())).status, 401);
+  assert.deepEqual(calls.audits, []);
+});
