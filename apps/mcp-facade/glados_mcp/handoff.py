@@ -9,7 +9,7 @@ from .rest import LOGS_ROUTE, RESULTS_ROUTE, ZIP_ROUTE
 from .tools import EXP_ID_PATTERN
 
 # Only these fixed artifact names and filenames can be selected by the registered tools.
-_ARTIFACTS = {
+ARTIFACTS = {
     RESULTS_ROUTE: ("results", "results.csv"),
     LOGS_ROUTE: ("logs", "logs.txt"),
     ZIP_ROUTE: ("zip", "project.zip"),
@@ -20,7 +20,7 @@ def fetch(client, exp_id, route, *, home: Path, check_size: Callable[[int], None
     """Return only the experiment id, artifact kind and saved byte count on success."""
     if not isinstance(exp_id, str) or not EXP_ID_PATTERN.fullmatch(exp_id):
         return error_result(INVALID_ARGUMENT)
-    artifact, filename = _ARTIFACTS[route]
+    artifact, filename = ARTIFACTS[route]
     directory = home / "handoff" / exp_id
     staged = None
 

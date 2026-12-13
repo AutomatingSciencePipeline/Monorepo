@@ -121,6 +121,12 @@ class GladosClient:
         self._timeout = timeout
         self._max_retries = max_retries
 
+    def check_released_content(self, data: bytes) -> None:
+        """Keep a local artifact containing the current credential out of MCP responses."""
+        token = self._token_loader()
+        if token and token.encode("utf-8") in data:
+            raise FacadeError(UPSTREAM_ERROR)
+
     def _authenticated_fields(self, fields, token_field):
         token = self._token_loader()
         if not token:
