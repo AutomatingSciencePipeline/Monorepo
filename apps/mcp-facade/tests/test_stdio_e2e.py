@@ -164,8 +164,8 @@ class TestStdioEndToEnd(unittest.TestCase):
         self.assertEqual(log, {"ok": True, "exp_id": exp_id, "artifact": "logs", "bytes": 50_000_001})
         prompt.assert_awaited_once()
         question = prompt.await_args.args[1]
-        self.assertIn("50 MB", question.message)
-        self.assertIn("?", question.message)
+        self.assertIn("This is a large file (50.0 MB). Would you like to proceed with the download?", question.message)
+        self.assertIn("50,000,001 bytes", question.message)
         self.assertEqual(question.requested_schema["properties"]["proceed"]["type"], "boolean")
         self.assertEqual((self.token_file.parent / "handoff" / exp_id / "logs.txt").stat().st_size, 50_000_001)
         self.assertEqual([req.path for req in self.server.requests],
@@ -199,12 +199,12 @@ class TestStdioEndToEnd(unittest.TestCase):
 
     def test_unsupported_confirmation_stops_large_download(self):
         save_token(fake_glados.VALID_TOKEN, self.token_file)
-        self.server.downloads["/api/cli/downloadLogs"] = b"x" * 1_000_001
+        self.server.downloads["/api/cli/downloadLogs"] = b"x" * 2_500_000
         _, (result,) = self._run([("fetch_logs", {"exp_id": fake_glados.KNOWN_EXP_ID})],
                                  GLADOS_MCP_MAX_DOWNLOAD_MB="1")
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "CONFIRMATION_REQUIRED")
-        self.assertIn("1 MB", result["message"])
+        self.assertIn("This is a large file (2.5 MB).", result["message"])
         self.assertRegex(result["message"].lower(), "client|host")
         self.assertEqual(len(self.server.requests), 1)
         self.assertFalse((self.token_file.parent / "handoff").exists())
@@ -216,12 +216,13 @@ class TestStdioEndToEnd(unittest.TestCase):
         exp_id = fake_glados.KNOWN_EXP_ID
         handoff = self.token_file.parent / "handoff"
 
-        async def confirm(session, question):
+        async def confirm(session, question, expected_size):
             self.assertIsInstance(question, InputRequiredResult)
             self.assertEqual(len(question.input_requests), 1)
             key, request = next(iter(question.input_requests.items()))
             self.assertEqual(request.method, "elicitation/create")
-            self.assertIn("1 MB", request.params.message)
+            self.assertIn("Would you like to proceed with the download?", request.params.message)
+            self.assertIn(f"{expected_size:,} bytes", request.params.message)
             self.assertFalse(handoff.exists())
             return await session.call_tool(
                 "fetch_logs", {"exp_id": exp_id}, allow_input_required=True, request_state=question.request_state,
@@ -234,8 +235,8 @@ class TestStdioEndToEnd(unittest.TestCase):
                 await session.discover()
                 first = await session.call_tool("fetch_logs", {"exp_id": exp_id}, allow_input_required=True)
                 self.server.downloads[route] = b"b" * 1_000_002
-                second = await confirm(session, first)
-                return await confirm(session, second)
+                second = await confirm(session, first, 1_000_001)
+                return await confirm(session, second, 1_000_002)
 
         result = asyncio.run(asyncio.wait_for(run(), timeout=60))
         self.assertFalse(result.is_error)

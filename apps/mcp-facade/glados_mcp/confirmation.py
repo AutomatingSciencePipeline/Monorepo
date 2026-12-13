@@ -66,15 +66,13 @@ class DownloadConfirmation(FileConfirmation):
         self.threshold = threshold
         self.artifact = tool.removeprefix("fetch_")
         self.exp_id = exp_id
-
-    @property
-    def warning(self) -> str:
-        return f"This file exceeds {self.threshold // 1_000_000} MB."
+        self.warning = ""
 
     def check_size(self, size: int) -> None:
         if size > self.threshold:
+            self.warning = f"This is a large file ({size / 1_000_000:,.1f} MB)."
             self.require(
-                f"{self.warning} Do you wish to proceed? "
-                f"Requested {self.artifact} for experiment {self.exp_id} ({size:,} bytes).",
+                f"{self.warning} Would you like to proceed with the download?\n\n"
+                f"{self.artifact.capitalize()} for experiment {self.exp_id} ({size:,} bytes)",
                 f"{self.artifact}:{self.exp_id}:{size}",
             )

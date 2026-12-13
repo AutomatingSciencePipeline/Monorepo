@@ -22,7 +22,7 @@ Agent ──MCP over stdio──> facade ──HTTPS + token──> GLADOS /api/
 
 Downloads are available to the owner and users explicitly listed on the experiment. Each fetch saves the original bytes under `~/.glados/handoff/<exp_id>/`. The agent receives only the experiment ID, artifact kind (`results`, `logs`, or `zip`), byte count and `ok`. A completed download replaces the previous copy; a failed download preserves it.
 
-Files up to and including **50 MB** download immediately by default. For larger files the MCP client asks “This file exceeds 50 MB. Do you wish to proceed?” and identifies the experiment, artifact, and byte count. Choosing yes downloads the whole file. Declining or dismissing the prompt preserves any previous copy. Each large download needs its own approval.
+Files up to and including **50 MB** download immediately by default. For larger files the MCP client displays the file size and asks for approval. For example, “This is a large file (73.5 MB). Would you like to proceed with the download?” The prompt also identifies the experiment, artifact, and exact byte count. Choosing yes downloads the whole file. Declining or dismissing the prompt preserves any previous copy. Each large download needs its own approval.
 
 Every completed tool call returns `"ok": true|false`. Download failures use the fixed codes `NOT_LOGGED_IN`, `AUTH_FAILED`, `NOT_FOUND`, `INVALID_ARGUMENT`, `DOWNLOAD_CANCELLED`, `CONFIRMATION_REQUIRED`, `UPSTREAM_ERROR`, or `UNAVAILABLE`. If the host cannot show the confirmation form, the tool returns `CONFIRMATION_REQUIRED` with instructions to retry in a client that supports an interactive prompt. Upstream error text is never passed through.
 
