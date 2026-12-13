@@ -26,7 +26,8 @@ export async function POST(req: NextRequest) {
             headers: {
                 'Content-Type': 'text/csv; charset=utf-8',
                 'Content-Disposition': `attachment; filename="${name}"`,
-                'Cache-Control': 'no-store',
+                'Content-Length': Buffer.byteLength(contents, 'utf8').toString(),
+                'Cache-Control': 'no-store, no-transform',
             },
         });
     } catch {

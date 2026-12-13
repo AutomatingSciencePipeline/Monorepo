@@ -34,6 +34,7 @@ export async function POST(req: NextRequest) {
                 'Content-Type': 'application/zip',
                 'Content-Disposition': `attachment; filename="${name}.zip"`,
                 'Content-Length': byteArray.byteLength.toString(),
+                'Cache-Control': 'no-store, no-transform',
             },
         });
     } catch {

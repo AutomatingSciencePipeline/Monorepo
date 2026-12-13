@@ -130,6 +130,9 @@ function harness(route, options = {}) {
     }
     openDownloadStream(id) {
       calls.reads.push(id);
+      if (String(id) === FILE_ID && options.artifactBytes !== undefined) {
+        return Readable.from([options.artifactBytes]);
+      }
       return Readable.from([Buffer.from(String(id) !== FILE_ID ? 'foreign artifact bytes' : this.name === 'resultsBucket'
         ? 'trial,result\n1,pass\n' : this.name === 'zipsBucket' ? 'PK\u0003\u0004zip bytes' : 'private logs\n')]);
     }
@@ -375,6 +378,22 @@ for (const route of ['downloadResult', 'downloadLogs', 'downloadZip']) {
       assert.match(response.headers.get('content-disposition'), /Private_experiment_.*\.zip/);
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from('PK\u0003\u0004zip bytes'));
     }
+  });
+}
+
+for (const [route, storedBytes, responseBytes = storedBytes] of [
+  ['downloadResult', Buffer.from('trial,결과\r\n1,café\r\n')],
+  ['downloadLogs', Buffer.from('héllo 🌎\r\n')],
+  ['downloadLogs', Buffer.alloc(0), Buffer.from(`Experiment Log '${EID}' was empty.`)],
+  ['downloadZip', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00])],
+]) {
+  test(`${route}: ${storedBytes.length}-byte artifact declares its exact download size`, async () => {
+    const { post } = harness(route, { artifactBytes: storedBytes });
+    const response = await post(jsonRequest(validBody(route)));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-length'), String(responseBytes.length));
+    assert.match(response.headers.get('cache-control'), /\bno-transform\b/);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), responseBytes);
   });
 }
 
