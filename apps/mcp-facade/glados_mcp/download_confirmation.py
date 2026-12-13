@@ -27,10 +27,7 @@ class DownloadConfirmation:
         self.artifact = tool.removeprefix("fetch_")
         self.exp_id = exp_id
         self.pending: InputRequiredResult | None = None
-
-    @property
-    def warning(self) -> str:
-        return f"This file exceeds {self.threshold // 1_000_000} MB."
+        self.warning = ""
 
     @property
     def cancelled(self) -> bool:
@@ -41,13 +38,14 @@ class DownloadConfirmation:
         if size <= self.threshold:
             return
 
+        self.warning = f"This is a large file ({size / 1_000_000:,.1f} MB)."
         caps = self.ctx.client_capabilities
         elicitation = caps.elicitation if caps else None
         if elicitation is None or (elicitation.form is None and elicitation.url is not None):
             raise FacadeError(CONFIRMATION_REQUIRED)
 
-        message = (f"{self.warning} Do you wish to proceed? "
-                   f"Requested {self.artifact} for experiment {self.exp_id} ({size:,} bytes).")
+        message = (f"{self.warning} Would you like to proceed with the download?\n\n"
+                   f"{self.artifact.capitalize()} for experiment {self.exp_id} ({size:,} bytes)")
         if self.ctx.protocol_version and is_version_at_least(self.ctx.protocol_version, "2026-07-28"):
             # The SDK seals this state between calls. Recheck the authorized response's size on every retry.
             state = f"{self.artifact}:{self.exp_id}:{size}"
