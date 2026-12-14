@@ -12,10 +12,16 @@ class TestServer(unittest.TestCase):
         self.assertEqual(sorted(tool.name for tool in tools), sorted(TOOL_NAMES))
 
     def test_tools_take_only_simple_string_arguments(self):
-        # S-4: no free-form paths, URLs or endpoint specifiers beyond the declared string argument
+        # S-4: no free-form paths, URLs or endpoint specifiers
         tools = asyncio.run(build_server(make_client(FakeTransport())).list_tools())
         for tool in tools:
             properties = tool.input_schema["properties"]
+            if tool.name == "read_released":
+                self.assertEqual(set(properties), {"exp_id", "artifact", "file_version"})
+                self.assertEqual(set(tool.input_schema["required"]), {"exp_id", "artifact"})
+                for name in ("exp_id", "artifact"):
+                    self.assertEqual(properties[name]["type"], "string")
+                continue
             self.assertEqual(len(properties), 1, tool.name)
             self.assertEqual(next(iter(properties.values()))["type"], "string", tool.name)
 

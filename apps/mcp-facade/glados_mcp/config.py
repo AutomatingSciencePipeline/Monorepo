@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_BASE_URL = "https://glados.csse.rose-hulman.edu"
 DEFAULT_DOWNLOAD_WARNING_MB = 50
+DEFAULT_READ_WARNING_KB = 64
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -53,12 +54,22 @@ def get_download_warning_bytes(env=None) -> int:
     key = "GLADOS_MCP_DOWNLOAD_WARNING_MB"
     if key not in env and "GLADOS_MCP_MAX_DOWNLOAD_MB" in env:
         key = "GLADOS_MCP_MAX_DOWNLOAD_MB"
-    raw = env.get(key, str(DEFAULT_DOWNLOAD_WARNING_MB)).strip()
+    return _positive_size(env, key, DEFAULT_DOWNLOAD_WARNING_MB, "MB") * 1_000_000
+
+
+def get_read_warning_bytes(env=None) -> int:
+    """Ask for approval at or above this size before sending a released file to the AI."""
+    env = os.environ if env is None else env
+    return _positive_size(env, "GLADOS_MCP_READ_WARNING_KB", DEFAULT_READ_WARNING_KB, "KB") * 1_000
+
+
+def _positive_size(env, key: str, default: int, unit: str) -> int:
+    raw = env.get(key, str(default)).strip()
     if raw.isascii() and raw.isdecimal():
         try:
-            megabytes = int(raw)
-            if megabytes > 0:
-                return megabytes * 1_000_000
+            value = int(raw)
+            if value > 0:
+                return value
         except ValueError:
             pass
-    raise ConfigError(f"{key} must be a positive whole number of MB")
+    raise ConfigError(f"{key} must be a positive whole number of {unit}")

@@ -25,7 +25,7 @@ DOWNLOAD_NAMES = {name for name, _, _, _ in DOWNLOADS}
 
 
 @asynccontextmanager
-async def _session(base_url: str, token_file: Path, overrides, elicitation_callback):
+async def facade_session(base_url: str, token_file: Path, overrides, elicitation_callback):
     env = get_default_environment()
     env.update({"GLADOS_BASE_URL": base_url, "GLADOS_MCP_TOKEN_FILE": str(token_file),
                 "GLADOS_MCP_HOME": str(token_file.parent), **overrides})
@@ -38,7 +38,7 @@ async def _session(base_url: str, token_file: Path, overrides, elicitation_callb
 
 
 async def _run_session(base_url, token_file, calls, overrides, elicitation_callback):
-    async with _session(base_url, token_file, overrides, elicitation_callback) as session:
+    async with facade_session(base_url, token_file, overrides, elicitation_callback) as session:
         await session.initialize()
         listed = await session.list_tools()
         results = [await session.call_tool(name, args) for name, args in calls]
@@ -88,7 +88,8 @@ class TestStdioEndToEnd(unittest.TestCase):
             ("get_experiment_status", {"exp_id": "not-an-id"}),
         ])
         self.assertEqual(sorted(tool.name for tool in tools),
-                         ["fetch_logs", "fetch_results", "fetch_zip", "get_experiment_status", "list_experiments"])
+                         ["fetch_logs", "fetch_results", "fetch_zip", "get_experiment_status", "list_experiments",
+                          "read_released"])
         for tool in tools:
             if tool.name in DOWNLOAD_NAMES:
                 with self.subTest(tool=tool.name):
@@ -229,8 +230,8 @@ class TestStdioEndToEnd(unittest.TestCase):
             )
 
         async def run():
-            async with _session(self.base_url, self.token_file, {"GLADOS_MCP_DOWNLOAD_WARNING_MB": "1"},
-                                AsyncMock()) as session:
+            async with facade_session(self.base_url, self.token_file, {"GLADOS_MCP_DOWNLOAD_WARNING_MB": "1"},
+                                      AsyncMock()) as session:
                 await session.discover()
                 first = await session.call_tool("fetch_logs", {"exp_id": exp_id}, allow_input_required=True)
                 self.server.downloads[route] = b"b" * 1_000_002
@@ -253,8 +254,8 @@ class TestStdioEndToEnd(unittest.TestCase):
         previous.write_bytes(b"previous log")
 
         async def run():
-            async with _session(self.base_url, self.token_file, {"GLADOS_MCP_DOWNLOAD_WARNING_MB": "1"},
-                                AsyncMock()) as session:
+            async with facade_session(self.base_url, self.token_file, {"GLADOS_MCP_DOWNLOAD_WARNING_MB": "1"},
+                                      AsyncMock()) as session:
                 await session.discover()
                 for action in ("decline", "cancel"):
                     save_token(fake_glados.VALID_TOKEN, self.token_file)

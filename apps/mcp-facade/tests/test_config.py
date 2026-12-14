@@ -2,7 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from glados_mcp.config import DEFAULT_BASE_URL, ConfigError, get_base_url, get_download_warning_bytes, get_home_dir, get_token_path
+from glados_mcp.config import (
+    DEFAULT_BASE_URL, ConfigError, get_base_url, get_download_warning_bytes,
+    get_home_dir, get_read_warning_bytes, get_token_path,
+)
 
 # Built from the platform's temp directory so the path is absolute on Windows as well as POSIX
 HOME = Path(tempfile.gettempdir()) / "glados-home"
@@ -20,6 +23,17 @@ class TestDownloadWarning(unittest.TestCase):
         for value in ("", "0", "-1", "1.5", "1_000", "unlimited", "10 MB"):
             with self.subTest(value=value), self.assertRaises(ConfigError):
                 get_download_warning_bytes({"GLADOS_MCP_DOWNLOAD_WARNING_MB": value})
+
+
+class TestReadWarning(unittest.TestCase):
+    def test_independent_decimal_kb(self):
+        self.assertEqual(get_read_warning_bytes({"GLADOS_MCP_DOWNLOAD_WARNING_MB": "5"}), 64_000)
+        self.assertEqual(get_read_warning_bytes({"GLADOS_MCP_READ_WARNING_KB": "128"}), 128_000)
+
+    def test_invalid_read_warning(self):
+        for value in ("", "0", "-1", "2.5", "disabled"):
+            with self.subTest(value=value), self.assertRaises(ConfigError):
+                get_read_warning_bytes({"GLADOS_MCP_READ_WARNING_KB": value})
 
 
 class TestBaseUrl(unittest.TestCase):
