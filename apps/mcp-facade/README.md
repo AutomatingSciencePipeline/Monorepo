@@ -30,6 +30,9 @@ The three download tools also set the MCP `isError` flag to `true` on failure an
 
 ### Sharing an experiment file with your AI assistant
 
+> [!WARNING]
+> Before moving a file, check that the experiment ID in `handoff/<exp_id>/` matches the one in `handoff/released/<exp_id>/`. GLADOS uses the destination folder to identify the experiment. If you choose the wrong folder, your assistant may attribute the results to a different experiment.
+
 1. Review the downloaded file and move the one you want to share into `~/.glados/handoff/released/<exp_id>/`. Create the experiment folder if needed and keep the original filename. Reading the file sends its contents to your AI provider.
 2. Call `read_released` with the experiment ID and artifact (`results`, `logs`, or `zip`). The first call returns the file format, exact byte count, warning threshold, whether approval is required, and a `file_version`. This lets the assistant check whether the file fits its available context before requesting the contents.
 3. To request the entire file, call the tool again with the same arguments and the returned `file_version`. At **64 KB (64,000 bytes) or more**, the host asks for explicit approval for this read. The download and sharing prompts are independent. Declining returns `READ_CANCELLED`. If the client cannot prompt, the tool returns `CONFIRMATION_REQUIRED`. In either case the file stays private.
