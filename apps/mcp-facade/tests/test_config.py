@@ -28,6 +28,11 @@ class TestBaseUrl(unittest.TestCase):
 
 
 class TestTokenPath(unittest.TestCase):
+    def test_token_override_cannot_use_the_notice_config(self):
+        for token in (HOME / "config", HOME / "nested" / ".." / "config"):
+            with self.subTest(token=token), self.assertRaises(ConfigError):
+                get_token_path({"GLADOS_MCP_HOME": str(HOME), "GLADOS_MCP_TOKEN_FILE": str(token)})
+
     def test_default_is_in_home_not_cwd(self):
         self.assertEqual(get_token_path({}), Path.home() / ".glados" / "mcp_token")
 
