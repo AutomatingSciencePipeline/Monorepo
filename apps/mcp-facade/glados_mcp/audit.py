@@ -17,11 +17,15 @@ from pathlib import Path
 
 from .errors import ALL_CODES, UPSTREAM_ERROR
 
+# File locking is fcntl on POSIX and msvcrt on Windows; exactly one of the two imports succeeds
 try:
     import fcntl
-except ImportError:  # Windows has no fcntl
+except ImportError:
     fcntl = None
+try:
     import msvcrt
+except ImportError:
+    msvcrt = None
 
 AUDIT_FILE_NAME = "audit.log"
 # The lock is a separate file with a fixed name: the log itself may be renamed by a rotation
