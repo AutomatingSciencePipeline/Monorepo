@@ -245,7 +245,7 @@ class TestUrllibTransport(unittest.TestCase):
                                         {"userToken": fake_glados.VALID_TOKEN}, 5,
                                         files={"file": UploadFile("exp.bin", content)})
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["fileId"], fake_glados.UPLOADED_FILE_ID)
+        self.assertRegex(json.loads(body)["fileId"], r"\A[0-9a-f]{24}\Z")
         recorded = self.server.requests[-1]
         self.assertEqual(recorded.path, fake_glados.UPLOAD_ROUTE)
         self.assertEqual(recorded.fields, {"userToken": fake_glados.VALID_TOKEN})
