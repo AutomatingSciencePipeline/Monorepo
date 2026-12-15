@@ -4,7 +4,7 @@ import unittest
 from glados_mcp import errors
 from glados_mcp.errors import FacadeError
 from glados_mcp.rest import (AGENT_FIELD, AGENT_MARKER, QUERY_ROUTE, STATUS_ROUTE, GladosClient, TransportError,
-                             UploadFile, encode_multipart, urllib_transport)
+                             UploadFile, encode_multipart, start_route, urllib_transport)
 from tests import fake_glados
 
 TOKEN = "SENTINEL-TOKEN-7f3a"
@@ -132,6 +132,21 @@ class TestRequest(unittest.TestCase):
             make_client(transport, token=None).request(STATUS_ROUTE, {})
         self.assertEqual(ctx.exception.code, errors.NOT_LOGGED_IN)
         self.assertEqual(transport.calls, [])
+
+    def test_start_route_needs_a_hex_id_in_the_path(self):
+        exp_id = "0123456789abcdef01234567"
+        transport = FakeTransport((200, {}))
+        make_client(transport).request(start_route(exp_id), mutating=True)
+        self.assertEqual(transport.calls[0][0], "https://glados.example/api/experiments/start/" + exp_id)
+        bad_routes = ("/api/experiments/start/", "/api/experiments/start/" + exp_id.upper(),
+                      "/api/experiments/start/" + exp_id + "/..", "/api/experiments/start/../cli/tokenAuth",
+                      "/api/experiments/start/" + exp_id + "?x=1", "/api/experiments/delete/" + exp_id,
+                      "/api/experiments/start/" + exp_id + "\n", None)
+        for bad in bad_routes:
+            with self.subTest(bad=bad), self.assertRaises(FacadeError) as ctx:
+                make_client(transport).request(bad, mutating=True)
+            self.assertEqual(ctx.exception.code, errors.INVALID_ARGUMENT)
+        self.assertEqual(len(transport.calls), 1)
 
     def test_read_requests_carry_no_agent_marker(self):
         transport = FakeTransport((200, {}))

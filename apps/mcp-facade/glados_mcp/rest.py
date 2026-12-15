@@ -1,6 +1,7 @@
 """The only code that talks to GLADOS and the only place the token is attached (S-3, S-6)."""
 import http.client
 import json
+import re
 import secrets
 import ssl
 import urllib.error
@@ -15,6 +16,10 @@ CANCEL_ROUTE = "/api/cli/cancelExp"
 UPLOAD_ROUTE = "/api/cli/uploadFile"
 SUBMIT_ROUTE = "/api/cli/submitExp"
 ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE, CANCEL_ROUTE, UPLOAD_ROUTE, SUBMIT_ROUTE})
+# The start route is the only one with the experiment id in its path. It is allowed only with a
+# 24-character hex id in that place, so a caller still cannot pick an arbitrary endpoint (S-4).
+START_ROUTE_PREFIX = "/api/experiments/start/"
+_START_ROUTE = re.compile(re.escape(START_ROUTE_PREFIX) + r"[0-9a-f]{24}")
 
 # JSON routes name the credential `token`; the multipart routes (uploadFile, submitExp) name it `userToken`
 JSON_TOKEN_FIELD = "token"
@@ -30,6 +35,14 @@ DEFAULT_MAX_RETRIES = 2
 # A state-changing call is sent once unless the tool asks for more: if the response is lost after
 # the server acted, a repeat could act a second time (for example create a duplicate experiment)
 MUTATING_MAX_RETRIES = 0
+
+
+def start_route(exp_id: str) -> str:
+    return START_ROUTE_PREFIX + exp_id
+
+
+def _is_allowed(route) -> bool:
+    return isinstance(route, str) and (route in ALLOWED_ROUTES or _START_ROUTE.fullmatch(route) is not None)
 
 
 class TransportError(Exception):
@@ -127,7 +140,7 @@ class GladosClient:
         makes the request a multipart form. `mutating` adds the agent marker and turns retries off;
         a mutating call that is safe to repeat can pass its own `max_retries`.
         """
-        if route not in ALLOWED_ROUTES:
+        if not _is_allowed(route):
             raise FacadeError(INVALID_ARGUMENT)
         # A file part with a reserved name would put a second credential or marker field on the wire
         if files is not None and not _RESERVED_FIELDS.isdisjoint(files):
