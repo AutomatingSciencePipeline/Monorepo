@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 from glados_mcp import errors
 from glados_mcp.audit import AuditLog
 from glados_mcp.server import TOOL_NAMES, _guarded, build_server
@@ -18,7 +20,6 @@ class AuditCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.audit_path = Path(tmp.name) / "audit.log"
         self.audit = AuditLog(self.audit_path)
-        self.addCleanup(self.audit.close)
 
     def audit_lines(self):
         if not self.audit_path.exists():
@@ -41,6 +42,42 @@ class TestServer(AuditCase):
             properties = tool.input_schema["properties"]
             self.assertEqual(len(properties), 1, tool.name)
             self.assertEqual(next(iter(properties.values()))["type"], "string", tool.name)
+
+
+class TestSchemaRefusals(AuditCase):
+    """Calls the SDK refuses before the tool function, and so before `_guarded`, runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.transport = FakeTransport()
+        self.server = build_server(make_client(self.transport), self.audit)
+
+    def call(self, name, arguments):
+        return asyncio.run(self.server.call_tool(name, arguments))
+
+    def test_wrong_type_is_recorded_once_and_sends_nothing(self):
+        with self.assertRaises(ToolError):
+            self.call("get_experiment_status", {"exp_id": 123456})
+        self.assertEqual(self.audit_results(), [("get_experiment_status", "error", "INVALID_ARGUMENT")])
+        self.assertEqual(self.transport.calls, [])
+        # S-5: the rejected value is not in the audit log
+        self.assertNotIn("123456", self.audit_path.read_text(encoding="utf-8"))
+
+    def test_missing_argument_is_recorded_once(self):
+        with self.assertRaises(ToolError):
+            self.call("list_experiments", {})
+        self.assertEqual(self.audit_results(), [("list_experiments", "error", "INVALID_ARGUMENT")])
+        self.assertEqual(self.transport.calls, [])
+
+    def test_unknown_tool_name_is_not_written(self):
+        with self.assertRaises(ToolError):
+            self.call("SECRET-NAME-FROM-CALLER", {})
+        self.assertEqual(self.audit_lines(), [])
+
+    def test_call_that_reaches_the_tool_is_not_recorded_twice(self):
+        # An id of the right type but the wrong form is refused by the tool itself, inside `_guarded`
+        self.call("get_experiment_status", {"exp_id": "not-an-id"})
+        self.assertEqual(self.audit_results(), [("get_experiment_status", "error", "INVALID_ARGUMENT")])
 
 
 class TestGuarded(AuditCase):
@@ -91,7 +128,9 @@ class TestGuardedWithoutAuditLog(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.audit = AuditLog(Path(tmp.name))
+        blocked = Path(tmp.name) / "audit.log"
+        blocked.mkdir()
+        self.audit = AuditLog(blocked)
 
     def test_mutating_tool_is_refused_and_does_not_run(self):
         calls = []

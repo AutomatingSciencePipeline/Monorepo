@@ -76,6 +76,25 @@ class TestStdioEndToEnd(unittest.TestCase):
         for leaked in (fake_glados.VALID_TOKEN, fake_glados.KNOWN_EXP_ID, "addNums sweep", "COMPLETED"):
             self.assertNotIn(leaked, audit_text)
 
+    def test_schema_refusals_are_audited_once_and_send_nothing(self):
+        save_token(fake_glados.VALID_TOKEN, self.token_file)
+        calls = [
+            ("get_experiment_status", {"exp_id": 123456}),
+            ("get_experiment_status", {}),
+            ("list_experiments", {"title": ["*"]}),
+            # This one has the right type, so the tool itself refuses it; it must still be one line
+            ("get_experiment_status", {"exp_id": "not-an-id"}),
+        ]
+        _, results = self._run(calls)
+        self.assertEqual(results[-1], {"ok": False, "error": "INVALID_ARGUMENT"})
+        self.assertEqual(self.server.requests, [])
+
+        audit_text = (self.token_file.parent / "audit.log").read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in audit_text.splitlines()]
+        self.assertEqual([(line["tool"], line["result"], line["error_code"]) for line in lines],
+                         [(name, "error", "INVALID_ARGUMENT") for name, _ in calls])
+        self.assertNotIn("123456", audit_text)
+
     def test_wrong_token_and_no_token(self):
         save_token("wrong-token", self.token_file)
         _, (wrong,) = self._run([("list_experiments", {"title": "*"})])

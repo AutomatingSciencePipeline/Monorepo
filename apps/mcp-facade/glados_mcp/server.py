@@ -5,11 +5,13 @@ import sys
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import ValidationError
 
 from . import config, token_store, tools
 from .audit import AUDIT_FILE_NAME, RESULT_ERROR, RESULT_OK, RESULT_STARTED, AuditLog
-from .errors import UNAVAILABLE, UPSTREAM_ERROR, error_result
+from .errors import INVALID_ARGUMENT, UNAVAILABLE, UPSTREAM_ERROR, error_result
 from .rest import GladosClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,8 +27,31 @@ INSTRUCTIONS = (
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 
 
+class _AuditedServer(MCPServer):
+    """Writes the audit line for calls the SDK refuses before the tool function runs.
+
+    Arguments that do not match a tool's input schema (a wrong type, a missing argument) never
+    reach `_guarded`, so this is the only place such a call can be put on record.
+    """
+
+    def __init__(self, audit: AuditLog, **settings):
+        super().__init__(**settings)
+        self._audit = audit
+
+    async def call_tool(self, name, arguments, context=None):
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            # Only the fixed tool name and code are written: the validation message quotes the rejected values.
+            # A name outside the allowlist is caller-supplied text, so it is not written either (S-5).
+            if isinstance(exc.__cause__, ValidationError) and name in TOOL_NAMES:
+                if not self._audit.record(name, RESULT_ERROR, INVALID_ARGUMENT):
+                    _LOGGER.warning("audit line for tool %s could not be written", name)
+            raise
+
+
 def build_server(client: GladosClient, audit: AuditLog) -> MCPServer:
-    server = MCPServer(name="glados", instructions=INSTRUCTIONS, log_level="WARNING")
+    server = _AuditedServer(audit, name="glados", instructions=INSTRUCTIONS, log_level="WARNING")
     run = functools.partial(_guarded, audit)
 
     @server.tool(
