@@ -42,5 +42,8 @@ def get_token_path(env=None) -> Path:
     env = os.environ if env is None else env
     override = env.get("GLADOS_MCP_TOKEN_FILE")
     if override:
-        return Path(override)
+        token = Path(override)
+        if token.resolve() == (get_home_dir(env) / "config").resolve():
+            raise ConfigError("GLADOS_MCP_TOKEN_FILE must be separate from the GLADOS config")
+        return token
     return get_home_dir(env) / "mcp_token"

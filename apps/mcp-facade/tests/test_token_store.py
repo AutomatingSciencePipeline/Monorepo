@@ -28,6 +28,14 @@ class TestTokenStore(unittest.TestCase):
         save_token("old", self.path)
         save_token("new", self.path)
         self.assertEqual(load_token(self.path), "new")
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_encoding_failure_preserves_old_token_and_removes_temporary_file(self):
+        save_token("old", self.path)
+        with self.assertRaises(UnicodeEncodeError):
+            save_token("invalid-\ud800", self.path)
+        self.assertEqual(self.path.read_bytes(), b"old")
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     @unittest.skipIf(os.name == "nt", "POSIX permissions only")
     def test_file_is_owner_only(self):
