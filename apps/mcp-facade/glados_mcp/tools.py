@@ -4,7 +4,7 @@ import re
 from . import outbox
 from .errors import (AUTH_FAILED, BUNDLE_INVALID, DEGRADED, INVALID_ARGUMENT, NOT_ALLOWED, NOT_CANCELLABLE, NOT_FOUND,
                      TOO_LARGE, UPSTREAM_ERROR, FacadeError, error_result)
-from .rest import CANCEL_ROUTE, QUERY_ROUTE, STATUS_ROUTE, SUBMIT_ROUTE, UPLOAD_ROUTE, UploadFile, start_route
+from .rest import AUDIT_HEALTH_ROUTE, CANCEL_ROUTE, QUERY_ROUTE, STATUS_ROUTE, SUBMIT_ROUTE, UPLOAD_ROUTE, UploadFile, start_route
 
 EXP_ID_PATTERN = re.compile(r"[0-9a-f]{24}")
 MAX_TITLE_LENGTH = 200
@@ -170,3 +170,20 @@ def start_experiment(client, exp_id) -> dict:
         return _write_failure(status, body, {400: INVALID_ARGUMENT, 404: NOT_FOUND})
     # The body is a fixed sentence for people; nothing in it is passed on
     return {"ok": True}
+
+
+def audit_health_refusal(client) -> str | None:
+    """Ask GLADOS whether it can write its agent audit log (S-8, plan 4.2).
+
+    Returns None when it can, so the state-changing tool may run, and otherwise the error code to
+    refuse the tool with. Only an explicit `healthy: true` counts: any other answer, including a
+    status this facade does not know, is treated as the audit log being down (fail closed, 5.5).
+    """
+    try:
+        # Sent without the agent marker: the check changes nothing, and GLADOS answers it the same way
+        status, body = client.request(AUDIT_HEALTH_ROUTE)
+    except FacadeError as err:
+        return err.code
+    if status == 200 and isinstance(body, dict) and body.get("healthy") is True:
+        return None
+    return DEGRADED

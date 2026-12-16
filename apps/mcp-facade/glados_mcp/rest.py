@@ -15,7 +15,9 @@ QUERY_ROUTE = "/api/cli/queryExp"
 CANCEL_ROUTE = "/api/cli/cancelExp"
 UPLOAD_ROUTE = "/api/cli/uploadFile"
 SUBMIT_ROUTE = "/api/cli/submitExp"
-ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE, CANCEL_ROUTE, UPLOAD_ROUTE, SUBMIT_ROUTE})
+# Asked before every state-changing tool whether GLADOS can write its agent audit log (S-8)
+AUDIT_HEALTH_ROUTE = "/api/cli/auditHealth"
+ALLOWED_ROUTES = frozenset({STATUS_ROUTE, QUERY_ROUTE, CANCEL_ROUTE, UPLOAD_ROUTE, SUBMIT_ROUTE, AUDIT_HEALTH_ROUTE})
 # The start route is the only one with the experiment id in its path. It is allowed only with a
 # 24-character hex id in that place, so a caller still cannot pick an arbitrary endpoint (S-4).
 START_ROUTE_PREFIX = "/api/experiments/start/"

@@ -8,8 +8,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from glados_mcp import errors
 from glados_mcp.audit import AuditLog
+from glados_mcp.rest import AGENT_FIELD, AUDIT_HEALTH_ROUTE, TransportError
 from glados_mcp.server import TOOL_NAMES, _guarded, build_server
 from tests.test_rest import FakeTransport, make_client
+
+HEALTHY = (200, {"success": True, "healthy": True})
+UNHEALTHY = (503, {"success": True, "healthy": False})
 
 
 class AuditCase(unittest.TestCase):
@@ -124,7 +128,8 @@ class TestGuarded(AuditCase):
         def mutate(_client):
             seen.append(self.audit_results())
             return {"ok": True}
-        self.assertEqual(_guarded(self.audit, "mutate", mutate, None, mutating=True), {"ok": True})
+        client = make_client(FakeTransport(HEALTHY))
+        self.assertEqual(_guarded(self.audit, "mutate", mutate, client, mutating=True), {"ok": True})
         self.assertEqual(seen, [[("mutate", "started", None)]])
         self.assertEqual(self.audit_results(), [("mutate", "started", None), ("mutate", "ok", None)])
 
@@ -134,6 +139,67 @@ class TestGuarded(AuditCase):
         _guarded(self.audit, "leaky", leaky, None)
         self.assertEqual(self.audit_results(), [("leaky", "error", "UPSTREAM_ERROR")])
         self.assertNotIn("SECRET-RESULT-BYTES", self.audit_path.read_text(encoding="utf-8"))
+
+
+class TestRemoteAuditHealthGate(AuditCase):
+    """S-8: GLADOS is asked whether it can write its audit log before every state-changing tool."""
+
+    def run_mutating(self, *outcomes):
+        transport = FakeTransport(*outcomes)
+        calls = []
+
+        def mutate(_client):
+            calls.append(1)
+            return {"ok": True}
+        result = _guarded(self.audit, "mutate", mutate, make_client(transport), mutating=True)
+        return result, calls, transport
+
+    def test_healthy_audit_log_lets_the_tool_run(self):
+        result, calls, transport = self.run_mutating(HEALTHY)
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(calls, [1])
+        url, payload, _ = transport.calls[0]
+        self.assertTrue(url.endswith(AUDIT_HEALTH_ROUTE))
+        # The check itself changes nothing, so it does not carry the agent marker
+        self.assertNotIn(AGENT_FIELD, payload)
+
+    def test_unhealthy_audit_log_refuses_with_degraded_and_never_runs_the_tool(self):
+        with self.assertLogs("glados_mcp.server", level="WARNING") as logs:
+            result, calls, transport = self.run_mutating(UNHEALTHY)
+        self.assertEqual(result, {"ok": False, "error": "DEGRADED"})
+        self.assertEqual(calls, [])
+        self.assertEqual(len(transport.calls), 1)
+        self.assertIn("DEGRADED", logs.output[0])
+        self.assertEqual(self.audit_results(), [("mutate", "started", None), ("mutate", "error", "DEGRADED")])
+
+    def test_anything_but_an_explicit_healthy_answer_fails_closed(self):
+        for outcome in [(200, {"success": True}), (200, {"healthy": "true"}), (200, b"not json"),
+                        (404, {"error": "no route"}), (500, {}), (503, b"proxy error page")]:
+            with self.subTest(outcome=outcome):
+                with self.assertLogs("glados_mcp.server", level="WARNING"):
+                    result, calls, _ = self.run_mutating(outcome)
+                self.assertEqual(result, {"ok": False, "error": "DEGRADED"})
+                self.assertEqual(calls, [])
+
+    def test_unreachable_glados_is_unavailable(self):
+        # The check is idempotent, so it is retried after transport failures like a read
+        with self.assertLogs("glados_mcp.server", level="WARNING"):
+            result, calls, transport = self.run_mutating(TransportError(), TransportError(), TransportError())
+        self.assertEqual(result, {"ok": False, "error": "UNAVAILABLE"})
+        self.assertEqual(calls, [])
+        self.assertEqual(len(transport.calls), 3)
+
+    def test_rejected_token_is_auth_failed(self):
+        with self.assertLogs("glados_mcp.server", level="WARNING"):
+            result, calls, _ = self.run_mutating((401, {"success": False, "error": "auth_error"}))
+        self.assertEqual(result, {"ok": False, "error": "AUTH_FAILED"})
+        self.assertEqual(calls, [])
+
+    def test_read_tools_do_not_check(self):
+        transport = FakeTransport()
+        result = _guarded(self.audit, "reader", lambda _client: {"ok": True}, make_client(transport))
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(transport.calls, [])
 
 
 class TestGuardedWithoutAuditLog(unittest.TestCase):

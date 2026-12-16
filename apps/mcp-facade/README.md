@@ -20,7 +20,7 @@ Agent ──MCP over stdio──> facade ──HTTPS + token──> GLADOS
 | `start_experiment` | `exp_id` | nothing besides `ok` |
 | `cancel_experiment` | `exp_id` | `outcome` (`cancel_requested` or `already_cancelled`), `status` |
 
-The first two are read-only. The other four change state on GLADOS. Each tool makes exactly one request to GLADOS.
+The first two are read-only. The other four change state on GLADOS. Each tool makes exactly one request to its GLADOS route. A state-changing tool first asks GLADOS whether it can record agent actions (`/api/cli/auditHealth`); if not, the tool is refused with `DEGRADED` and its route is never called.
 
 Every result has `"ok": true|false`. On failure, `error` is one of the codes below. Upstream error text is never passed through.
 
@@ -35,7 +35,7 @@ Every result has `"ok": true|false`. On failure, `error` is one of the codes bel
 | `BUNDLE_NOT_FOUND` | There is no folder with that name in the outbox. |
 | `BUNDLE_INVALID` | The folder does not hold `experiment.yaml` plus exactly one other file, a file is empty, or GLADOS rejected the YAML. |
 | `TOO_LARGE` | The executable is above 50 MB or `experiment.yaml` is above 1 MB. |
-| `DEGRADED` | The GLADOS audit log is unavailable, so GLADOS refuses changes. Reading still works. |
+| `DEGRADED` | GLADOS cannot write its agent audit log, so changes are refused before anything is sent. Reading still works. Try again later. |
 | `UNAVAILABLE` | GLADOS could not be reached, or the local audit log could not be written. |
 | `UPSTREAM_ERROR` | Anything else. |
 
@@ -66,7 +66,7 @@ Every tool call appends one line to `~/.glados/audit.log`, readable only by you:
 {"datetime": "2026-12-03T15:04:05.123+00:00", "tool": "cancel_experiment", "mode": "manual", "approved_by": "user", "result": "ok", "error_code": null}
 ```
 
-A tool that changes state writes a `started` line before it contacts GLADOS and an `ok` or `error` line after. If the `started` line cannot be written, the tool is refused with `UNAVAILABLE` and nothing is sent. The log never contains arguments, file names, experiment ids, responses or the token.
+A tool that changes state writes a `started` line before it contacts GLADOS and an `ok` or `error` line after. If the `started` line cannot be written, the tool is refused with `UNAVAILABLE` and nothing is sent. A refusal because GLADOS's own audit log is down shows as an `error` line with `DEGRADED`. The log never contains arguments, file names, experiment ids, responses or the token.
 
 ## Setup
 
@@ -105,12 +105,12 @@ These map to the invariants in the agentic plan, and each has tests in `tests/`.
 
 - **Token confinement (S-3).** The token is attached only in `rest.py` and never appears in tool results or errors. If a GLADOS response ever contains the token, the call fails with `UPSTREAM_ERROR`.
 - **Bounded tool surface (S-4).** Only the tools above are registered. Every argument is a string matched against a fixed pattern. There are no paths, URLs or endpoints in arguments: a bundle is a name resolved inside the outbox, and the one route with an id in its path accepts only a 24-character hex id there.
-- **One call, unchanged payload (I-1, I-2).** Each tool makes one request. Files are sent byte for byte as they are on disk.
+- **One call, unchanged payload (I-1, I-2).** Each tool makes one request to its route; a state-changing tool also makes the audit health check before it. Files are sent byte for byte as they are on disk.
 - **Response allowlist (I-3, S-1).** Only listed scalar fields are returned. Unknown fields (including `tags`) are dropped, never invented.
 - **Egress (S-6).** Requests go only to `GLADOS_BASE_URL` over verified TLS, with redirects and proxies disabled. `login` is a separate command that talks to GitHub, not part of the MCP server.
 - **Errors (5.4, 5.5).** Every failure becomes a fixed code. A read is retried at most twice after a transport failure (I-1). A write is sent once, except that a cancel and an upload are retried once, because repeating them changes nothing. Submit and start are never retried. HTTP errors are not retried.
 - **Logging (S-5).** Neither stderr nor the audit log receives arguments, request or response bodies, or the token.
-- **Agent marker.** Every state-changing request carries the fixed field `agent: "glados-mcp"`, so GLADOS can tell agent traffic apart and audit it (S-8).
+- **Agent marker and remote audit (S-8).** Every state-changing request carries the fixed field `agent: "glados-mcp"`, so GLADOS writes it to its audit log before acting. Before that request, the facade asks `/api/cli/auditHealth`; anything other than an explicit healthy answer refuses the tool with `DEGRADED` (fail closed).
 - **No network listener.** stdio only, so nothing else on the network can pose as the agent (plan §7).
 
 ### Known limitation
