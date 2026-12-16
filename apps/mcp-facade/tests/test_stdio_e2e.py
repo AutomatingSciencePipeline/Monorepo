@@ -187,6 +187,52 @@ class TestStdioEndToEnd(unittest.TestCase):
                        str(self.token_file.parent)):
             self.assertNotIn(leaked, audit_text)
 
+    def test_audit_log_down_refuses_every_change_and_keeps_reads(self):
+        """Failure injection (S-8): with GLADOS's audit log down, no state-changing route is called."""
+        save_token(fake_glados.VALID_TOKEN, self.token_file)
+        bundle_dir = self.token_file.parent / "outbox" / "demo"
+        bundle_dir.mkdir(parents=True)
+        (bundle_dir / "addNums.py").write_bytes(b"print(1)\n")
+        (bundle_dir / "experiment.yaml").write_bytes(b"name: addNums sweep\n")
+        self.server.audit_healthy = False
+
+        _, results = self._run([
+            ("upload_bundle_file", {"bundle": "demo"}),
+            ("submit_experiment", {"bundle": "demo", "file_id": "c0ffee0000000000000000aa"}),
+            ("start_experiment", {"exp_id": fake_glados.KNOWN_EXP_ID}),
+            ("cancel_experiment", {"exp_id": fake_glados.RUNNING_EXP_ID}),
+            ("get_experiment_status", {"exp_id": fake_glados.RUNNING_EXP_ID}),
+            ("list_experiments", {"title": "*"}),
+        ])
+        upload, submit, start, cancel, status, listed = results
+        for refused in (upload, submit, start, cancel):
+            self.assertEqual(refused, {"ok": False, "error": "DEGRADED"})
+        self.assertEqual(status["status"], "RUNNING")
+        self.assertTrue(listed["ok"])
+
+        # Only the health check and the two reads reached GLADOS; no state-changing route was called
+        paths = [request.path for request in self.server.requests]
+        self.assertEqual(paths, [fake_glados.AUDIT_HEALTH_ROUTE] * 4 + ["/api/cli/status", "/api/cli/queryExp"])
+        self.assertEqual((self.server.uploads, self.server.submissions, self.server.started, self.server.cancelled),
+                         ({}, {}, [], set()))
+
+        # The local audit log records each refused attempt
+        audit_text = (self.token_file.parent / "audit.log").read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in audit_text.splitlines()]
+        self.assertEqual([(line["tool"], line["result"], line["error_code"]) for line in lines], [
+            ("upload_bundle_file", "started", None), ("upload_bundle_file", "error", "DEGRADED"),
+            ("submit_experiment", "started", None), ("submit_experiment", "error", "DEGRADED"),
+            ("start_experiment", "started", None), ("start_experiment", "error", "DEGRADED"),
+            ("cancel_experiment", "started", None), ("cancel_experiment", "error", "DEGRADED"),
+            ("get_experiment_status", "ok", None),
+            ("list_experiments", "ok", None),
+        ])
+
+        # Once the audit log is back, changes go through again
+        self.server.audit_healthy = True
+        _, (cancelled,) = self._run([("cancel_experiment", {"exp_id": fake_glados.RUNNING_EXP_ID})])
+        self.assertEqual(cancelled, {"ok": True, "outcome": "cancel_requested", "status": "CANCELLED"})
+
     def test_wrong_token_and_no_token(self):
         save_token("wrong-token", self.token_file)
         _, (wrong,) = self._run([("list_experiments", {"title": "*"})])

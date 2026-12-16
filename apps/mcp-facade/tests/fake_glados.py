@@ -17,8 +17,9 @@ KNOWN_EXP_ID = "0123456789abcdef01234567"
 RUNNING_EXP_ID = "aaaaaaaaaaaaaaaaaaaaaaaa"
 SHARED_EXP_ID = "bbbbbbbbbbbbbbbbbbbbbbbb"
 UPLOAD_ROUTE = "/api/cli/uploadFile"
+AUDIT_HEALTH_ROUTE = "/api/cli/auditHealth"
 # These routes read a JSON body, so the real server cannot serve them a multipart form
-_JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp", "/api/cli/cancelExp"})
+_JSON_ROUTES = frozenset({"/api/cli/status", "/api/cli/queryExp", "/api/cli/cancelExp", AUDIT_HEALTH_ROUTE})
 
 EXPERIMENT = {
     "id": KNOWN_EXP_ID,
@@ -97,6 +98,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
         elif is_multipart and self.path in _JSON_ROUTES:
             self._send(400, {"error": "Other"})
+        elif self.path == AUDIT_HEALTH_ROUTE:
+            # Answered before the token check, like the real route: in an outage the token lookup fails too
+            self._audit_health(token)
         elif token != VALID_TOKEN:
             self._send(401, {"error": "unauthorized"})
         elif self.path.startswith(START_ROUTE_PREFIX):
@@ -177,9 +181,21 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.submissions[exp_id] = (file_id, files["file"][1])
             self._send(200, {"success": True, "expId": exp_id})
 
+    def _audit_health(self, token):
+        if not isinstance(token, str) or not token:
+            self._send(400, {"error": "Other"})
+        elif not self.server.audit_healthy:
+            self._send(503, {"success": True, "healthy": False})
+        elif token != VALID_TOKEN:
+            self._send(401, {"success": False, "error": "auth_error"})
+        else:
+            self._send(200, {"success": True, "healthy": True})
+
     def _start(self, eid):
         if not _OBJECT_ID.fullmatch(eid):
             self._send(400, {"response": "Invalid experiment ID"})
+        elif not self.server.audit_healthy:
+            self._send(503, {"success": False, "error": "degraded"})
         elif eid not in self.server.experiments:
             # Also the answer for an experiment that belongs to someone else
             self._send(404, {"response": "Experiment not found"})
@@ -219,7 +235,7 @@ def start():
     # Experiment ids in the order they were started; an id appears twice if it was started twice
     server.started = []
     server.next_id = 0xc0ffee000000
-    # Set to False to make state-changing routes answer 503 "degraded"
+    # Set to False to make auditHealth report unhealthy and state-changing routes answer 503 "degraded"
     server.audit_healthy = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
