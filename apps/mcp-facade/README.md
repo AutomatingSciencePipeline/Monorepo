@@ -48,6 +48,8 @@ pipenv run python -m glados_mcp login
 
 On first setup, read the AI provider notice in your own terminal and type `y` or `yes` to continue. Pressing Enter cancels before authentication. The built-in `login` command then runs the GitHub device flow. Open the printed URL and enter the code. A successful login saves the acknowledgment and the token. `python -m glados_mcp logout` deletes only the token.
 
+After authentication, `login` prepares the local `outbox/` and `handoff/released/` folders and writes the new token to a private temporary file beside the token file. It saves any pending notice acknowledgment before atomically replacing the token. If setup fails, the previous token stays in place. If only that last replacement fails, the notice stays acknowledged and you can retry login without confirming it again.
+
 **Already have credentials or seeing `NOTICE_REQUIRED`?** Run `python -m glados_mcp notice` yourself in the same environment as the facade. This works offline without signing in or changing credentials. Retry the tool in your existing session. The server can list tools before acknowledgment, but will refuse manual calls until you accept. The server never prompts over stdio.
 
 The local `config` file stores the UTC date, version and text hash under `provider_notice.common`. The notice applies once per facade home across credential changes. A changed notice requires fresh acknowledgment. Use separate homes for separate users. If the config is unreadable, check permissions and repair the JSON before retrying.

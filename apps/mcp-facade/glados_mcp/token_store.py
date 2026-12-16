@@ -1,15 +1,21 @@
 """Stores the GitHub token outside the working directory, readable only by the current user."""
 import os
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 
-def save_token(token: str, path: Path) -> None:
+def save_token(token: str, path: Path, *, before_replace: Callable[[], None] | None = None) -> None:
+    """Publish the new token only after the file and any pending setup are ready."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as token_file:
-        token_file.write(token.strip())
-    # os.open only applies the mode when it creates the file
-    os.chmod(path, 0o600)
+    # Stage beside the destination even when GLADOS_MCP_TOKEN_FILE is on another volume.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete_on_close=False) as tmp:
+        tmp.write(token.strip())
+        tmp.close()
+        os.chmod(tmp.name, 0o600)
+        if before_replace is not None:
+            before_replace()
+        os.replace(tmp.name, path)
 
 
 def load_token(path: Path):

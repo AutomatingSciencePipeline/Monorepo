@@ -10,11 +10,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from glados_mcp import __main__ as cli
-from glados_mcp import provider_notice
+from glados_mcp import provider_notice, storage
 from glados_mcp.login import LoginError
 
 
-class TestProviderNotice(unittest.TestCase):
+class _NoticeTestCase(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.home = root / "profile"
@@ -33,6 +33,8 @@ class TestProviderNotice(unittest.TestCase):
         self.assertNotIn("test-token", stderr.getvalue())
         return status, stderr.getvalue()
 
+
+class TestLoginFailures(_NoticeTestCase):
     def test_decline_default_invalid_or_eof_stops_before_auth_and_preserves_token(self):
         self.token.write_bytes(b"old")
         for answer in ("n\n", "\n", "maybe\n", ""):
@@ -75,6 +77,70 @@ class TestProviderNotice(unittest.TestCase):
         self.assertFalse(self.home.exists())
         self.assertFalse(self.token.exists())
 
+    def test_denied_reauthentication_preserves_token_and_skips_setup(self):
+        self.token.write_bytes(b"old")
+        self.auth.side_effect = LoginError("Login denied")
+        code, output = self.command("login", "yes\n")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Logged in", output)
+        self.assertEqual(self.token.read_bytes(), b"old")
+        self.assertFalse(self.home.exists())
+
+    def test_folder_collision_stops_before_notice_and_token_are_saved(self):
+        self.home.mkdir()
+        self.config.write_bytes(b'{"keep": true}')
+        conflict = self.home / "handoff"
+        conflict.write_bytes(b"existing file")
+        self.token.write_bytes(b"old")
+        code, output = self.command("login", "yes\n")
+        self.auth.assert_called_once()
+        self.assertEqual(code, 1)
+        self.assertNotIn("Logged in", output)
+        self.assertNotIn("GLADOS MCP is ready", output)
+        self.assertEqual(conflict.read_bytes(), b"existing file")
+        self.assertEqual(self.config.read_bytes(), b'{"keep": true}')
+        self.assertEqual(self.token.read_bytes(), b"old")
+
+    def test_failed_token_permissions_leave_token_and_notice_alone(self):
+        storage.ensure_local_dirs(self.home)
+        self.token.write_bytes(b"old")
+        with patch("os.chmod", side_effect=PermissionError("private-error")):
+            code, output = self.command("login", "yes\n")
+        self.assertEqual(code, 1)
+        self.assertNotIn("private-error", output)
+        self.assertNotIn("Logged in", output)
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.token.read_bytes(), b"old")
+        self.assertCountEqual(self.token.parent.iterdir(), [self.home, self.token])
+
+    def test_failed_token_replace_keeps_notice_and_retry_skips_prompt(self):
+        self.token.write_bytes(b"old")
+        replace = os.replace
+
+        def fail_token_replace(source, target):
+            if target == self.token:
+                self.assertEqual(Path(source).parent, self.token.parent)
+                self.assertEqual(Path(source).read_bytes(), b"test-token")
+                self.assertEqual(self.token.read_bytes(), b"old")
+                raise PermissionError("private-error")
+            return replace(source, target)
+
+        with patch("os.replace", side_effect=fail_token_replace):
+            code, output = self.command("login", "yes\n")
+        self.assertEqual(code, 1)
+        self.assertIn("AI provider notice acknowledged", output)
+        self.assertIn("unchanged", output)
+        self.assertNotIn("private-error", output)
+        self.assertNotIn("Logged in", output)
+        self.assertNotIn("GLADOS MCP is ready", output)
+        self.assertTrue(provider_notice.acknowledged(self.home))
+        self.assertEqual(self.token.read_bytes(), b"old")
+        self.assertCountEqual(self.token.parent.iterdir(), [self.home, self.token])
+        code, output = self.command("login", interactive=False)
+        self.assertEqual(code, 0)
+        self.assertNotIn("[y/N]", output)
+        self.assertEqual(self.token.read_bytes(), b"test-token")
+
     def test_token_write_error_is_private(self):
         with patch.object(cli.token_store, "save_token", side_effect=OSError("private-error")):
             code, output = self.command("login", "yes\n")
@@ -91,17 +157,21 @@ class TestProviderNotice(unittest.TestCase):
         self.assertFalse(self.home.exists())
 
     def test_failed_save_keeps_previous_settings_and_credential(self):
-        self.home.mkdir()
-        self.config.write_bytes(b'{"keep": true}')
+        storage.ensure_local_dirs(self.home)
         self.token.write_bytes(b"old")
+        self.config.write_bytes(b'{"keep": true}')
+        before = set(self.home.iterdir())
         with patch("os.replace", side_effect=OSError("private-error")):
             code, output = self.command("login", "yes\n")
         self.assertEqual(code, 1)
         self.assertNotIn("private-error", output)
         self.assertEqual(self.token.read_bytes(), b"old")
         self.assertEqual(self.config.read_bytes(), b'{"keep": true}')
-        self.assertEqual(list(self.home.iterdir()), [self.config])
+        self.assertEqual(set(self.home.iterdir()), before)
+        self.assertCountEqual(self.token.parent.iterdir(), [self.home, self.token])
 
+
+class TestProviderNotice(_NoticeTestCase):
     def test_auto_record_cannot_replace_common_notice_and_other_settings_survive(self):
         provider_notice.save_acknowledgment(self.home)
         common = json.loads(self.config.read_bytes())["provider_notice"]["common"]
@@ -199,6 +269,8 @@ class TestProviderNotice(unittest.TestCase):
         self.assertLess(output.index("Logged in"), output.index("Manual mode"))
         self.assertLess(output.index("Manual mode"), output.index("GLADOS MCP is ready"))
         self.assertIn(str(self.home / "handoff" / "released" / "<experiment_id>"), output)
+        self.assertTrue((self.home / "handoff" / "released").is_dir())
+        self.assertTrue((self.home / "outbox").is_dir())
         self.assertEqual(self.token.read_text(encoding="utf-8"), "test-token")
         raw = self.config.read_bytes()
         record = json.loads(raw)["provider_notice"]["common"]
