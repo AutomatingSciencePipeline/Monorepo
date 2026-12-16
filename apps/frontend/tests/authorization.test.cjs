@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
-const { loadSource, frontendRequire } = require('../app/api/cli/tests/helpers.cjs');
+const { loadSource, frontendRequire, fakeAgentAudit } = require('../app/api/cli/tests/helpers.cjs');
 
 const mongodb = frontendRequire('mongodb');
 const OWNER = '507f1f77bcf86cd799439011';
@@ -78,6 +78,8 @@ function setup(options = {}) {
     '../../../../../lib/backendAuth': { backendAuthHeaders: async () => ({ Authorization: 'Bearer service-token' }) },
     '../../../../../lib/mongodb': database,
     '../../../../../tokenAuth': tokenAuth,
+    // These tests send no agent marker, so nothing is audited; the stand-in only satisfies the import.
+    '../../../../../lib/agentAudit': fakeAgentAudit().module,
   }, {
     process: { env: {} },
     fetch: async (url, init) => {

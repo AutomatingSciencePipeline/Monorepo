@@ -26,6 +26,15 @@ auth:
   # in the secret-env Secret that the frontend and backend read.
   existingSecret: glados-mongodb-auth
 
+# Restricted frontend user (agentic plan S-8). On first start the chart runs frontend-role.js, which
+# creates the gladosFrontend role and the glados-frontend user. That role cannot update, delete or
+# drop agent_audit. deploy.sh creates both objects below before installing. Init scripts run only on
+# an empty database; for an existing one, see docs/docs/infrastructure/agent_audit_role.md.
+initdbScriptsConfigMap: glados-mongodb-initdb
+# Supplies GLADOS_FRONTEND_PASSWORD to the init script. Must match MONGODB_PASSWORD in secret-env
+# once the frontend is switched to the glados-frontend user.
+extraEnvVarsSecret: glados-mongodb-frontend-auth
+
 service:
   nameOverride: glados-service-mongodb
 
