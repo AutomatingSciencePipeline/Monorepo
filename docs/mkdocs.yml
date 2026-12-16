@@ -22,6 +22,7 @@ nav:
   - Infrastructure:
     - Kubernetes: infrastructure/kubernetes.md
     - Security Boundaries: infrastructure/security.md
+    - Agent Audit Role and Outage Test: infrastructure/agent_audit_role.md
     - VMs: infrastructure/vms.md
     - Cluster Upgrade: infrastructure/cluster_update.md
     - Used Technologies: infrastructure/used_technologies.md

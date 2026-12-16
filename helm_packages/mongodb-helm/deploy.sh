@@ -47,6 +47,28 @@ else
   echo "Created secret $AUTH_SECRET_NAME"
 fi
 
+# The restricted frontend user (agentic plan S-8). values.yaml points the chart at both objects:
+# the password Secret and the ConfigMap holding frontend-role.js, which runs on first start.
+FRONTEND_SECRET_NAME="glados-mongodb-frontend-auth"
+if kubectl get secret "$FRONTEND_SECRET_NAME" >/dev/null 2>&1; then
+  echo "Using existing secret $FRONTEND_SECRET_NAME"
+else
+  if [ -z "$GLADOS_FRONTEND_PASSWORD" ]; then
+    echo "Enter a password for the glados-frontend MongoDB user (the frontend's restricted login)."
+    read -r -s -p "Password: " GLADOS_FRONTEND_PASSWORD
+    echo
+  fi
+  if [ -z "$GLADOS_FRONTEND_PASSWORD" ]; then
+    echo "No password given, aborting."
+    exit 1
+  fi
+  kubectl create secret generic "$FRONTEND_SECRET_NAME" \
+    --from-literal=GLADOS_FRONTEND_PASSWORD="$GLADOS_FRONTEND_PASSWORD"
+  echo "Created secret $FRONTEND_SECRET_NAME"
+fi
+kubectl create configmap glados-mongodb-initdb --from-file=frontend-role.js \
+  --dry-run=client -o yaml | kubectl apply -f -
+
 # Deploy MongoDB using Helm
 helm install glados-mongodb oci://registry-1.docker.io/bitnamicharts/mongodb -f values.yaml
 
